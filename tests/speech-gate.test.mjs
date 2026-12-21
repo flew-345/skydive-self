@@ -18,13 +18,13 @@ test('keeps listening in silence, includes pre-roll, then separates two utteranc
   for (const label of ['first','second']) {
     gate.push(label,.05)
     gate.push(label,.03)
-    quiet(10)
+    quiet(15)
     quiet(1200)
   }
   assert.equal(turns.length,2)
   assert.equal(finishes,2)
   assert.deepEqual(turns[0].slice(4,6),['first','first'])
   assert.deepEqual(turns[1].slice(4,6),['second','second'])
-  assert.equal(turns[0].length,16)
+  assert.equal(turns[0].length,21)
   assert.equal(gate.buffer.length,6)
 })

@@ -1,4 +1,19 @@
-const KEY_ALLOWLIST = new Set(['ENTER', 'BACKSPACE'])
+// Keep keyboard input deliberately small and predictable. Add to this list
+// only when the Windows input driver and the model prompt agree.
+export const ALLOWED_KEYS = Object.freeze([
+  'ENTER', 'BACKSPACE', 'TAB', 'ESC', 'SPACE', 'DELETE',
+  'UP', 'DOWN', 'LEFT', 'RIGHT', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN',
+  'SHIFT+TAB', 'SHIFT+ENTER',
+  'SHIFT+LEFT', 'SHIFT+RIGHT', 'SHIFT+UP', 'SHIFT+DOWN', 'SHIFT+HOME', 'SHIFT+END',
+  'CTRL+A', 'CTRL+C', 'CTRL+V', 'CTRL+X', 'CTRL+Z', 'CTRL+Y', 'CTRL+S', 'CTRL+F',
+  'CTRL+LEFT', 'CTRL+RIGHT', 'CTRL+HOME', 'CTRL+END',
+])
+const KEY_ALLOWLIST = new Set(ALLOWED_KEYS)
+
+export function canonicalKey(value) {
+  if (typeof value !== 'string') return ''
+  return value.trim().toUpperCase().replace(/\s*\+\s*/g, '+')
+}
 
 export function validateAction(action, { width, height, observationId, currentObservationId }) {
   if (!action || typeof action !== 'object' || typeof action.name !== 'string') return { ok: false, reason: 'Invalid action' }
@@ -23,8 +38,8 @@ export function validateAction(action, { width, height, observationId, currentOb
       if (typeof action.text !== 'string' || action.text.length > 4000) return { ok: false, reason: 'Text is invalid or too long' }
       break
     case 'key':
-      if (typeof action.key !== 'string' || !KEY_ALLOWLIST.has(action.key.toUpperCase())) return { ok: false, reason: 'Key is not allowed' }
-      break
+      if (!KEY_ALLOWLIST.has(canonicalKey(action.key))) return { ok: false, reason: 'Key is not allowed' }
+      return { ok: true, action: { ...action, key: canonicalKey(action.key) } }
     case 'wait':
       if (!Number.isInteger(action.ms) || action.ms < 0 || action.ms > 5000) return { ok: false, reason: 'Wait is out of range' }
       break
@@ -36,4 +51,3 @@ export function validateAction(action, { width, height, observationId, currentOb
   }
   return { ok: true, action }
 }
-

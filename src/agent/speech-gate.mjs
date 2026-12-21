@@ -1,5 +1,7 @@
 // Process 100 ms blocks locally. Keep the beginning of a word while filtering
-// isolated background clicks. Long pauses don't create requests.
+// isolated background clicks. A 1.5 s pause ends a turn so a user can think
+// and resume without cutting the instruction in half.
+const QUIET_BLOCKS = 15
 export class SpeechGate {
   constructor({ begin, audio, finish }) {
     this.begin = begin
@@ -26,7 +28,7 @@ export class SpeechGate {
     this.audio(chunk)
     this.length++
     this.quiet = active ? 0 : this.quiet + 1
-    if (this.quiet >= 10 || this.length >= 550) {
+    if (this.quiet >= QUIET_BLOCKS || this.length >= 550) {
       this.length = this.voice = this.quiet = 0
       this.finish()
     }

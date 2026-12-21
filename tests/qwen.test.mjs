@@ -94,6 +94,12 @@ test('a shortcut is refused and the model gets one chance to click instead', asy
   await event('response.done',{response:{output:[{...tool,call_id:'a2'}]}})
   assert.equal(actions[0].name,'click')
 })
+test('allows the safe editing shortcuts after validation', async t => {
+  const { start, event, actions } = fixture(t)
+  await start()
+  await event('response.done', { response: { status: 'completed', output: [{ ...tool, arguments: '{"action":"key","key":"ctrl + c"}' }] } })
+  assert.deepEqual(actions, [{ name: 'key', key: 'CTRL+C' }])
+})
 test('deduplicates function events, returns tool result and captures again before continuing', async t => {
   const {start, event, actions, sent} = fixture(t)
   await start()
@@ -107,11 +113,28 @@ test('deduplicates function events, returns tool result and captures again befor
   await event('input_audio_buffer.committed')
   assert.equal(sent.at(-1).type,'response.create')
 })
-test('rejects multiple, out-of-bounds or interrupted actions', async t => {
-  for (const response of [{output:[tool,{...tool,call_id:'a2'}]}, {output:[{...tool,arguments:'{"action":"click","x":3000,"y":0}'}]}, {status:'failed',output:[tool]}]) {
-    const {start,event,actions,stops}=fixture(t)
+test('corrects malformed actions, then stops after repeated failures', async t => {
+  for (const response of [{output:[tool,{...tool,call_id:'a2'}]}, {output:[{...tool,arguments:'{"action":"click","x":3000,"y":0}'}]}]) {
+    const {start,event,actions,stops,sent}=fixture(t)
     await start()
     await event('response.done',{response})
+    assert.equal(actions.length,0)
+    assert.equal(stops.length,0)
+    assert.equal(sent.at(-1).type,'response.create')
+  }
+  {
+    const {start,event,actions,stops}=fixture(t)
+    await start()
+    for (let i=0;i<4;i++) {
+      await event('response.done',{response:{output:[{...tool,call_id:'a'+i,arguments:'{"action":"click","x":3000,"y":0}'}]}})
+    }
+    assert.equal(actions.length,0)
+    assert.equal(stops.length,1)
+  }
+  {
+    const {start,event,actions,stops}=fixture(t)
+    await start()
+    await event('response.done',{response:{status:'failed',output:[tool]}})
     assert.equal(actions.length,0)
     assert.equal(stops.length,1)
   }

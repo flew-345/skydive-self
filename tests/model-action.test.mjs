@@ -15,6 +15,8 @@ test('mouse actions accept paired coordinates and reject legacy shortcuts', () =
   const bounds = { width: 1440, height: 900 }
   for (const action of ['open_explorer', 'close_tab']) assert.equal(normalizeModelAction({action}).ok, false)
   for (const key of ['CTRL+W', 'Command+E', 'WIN+E']) assert.equal(validateAction({name:'key',key},bounds).ok,false)
+  assert.equal(validateAction(normalizeModelAction({action:'key',key:'ctrl + c'}).action,bounds).ok,true)
+  assert.equal(normalizeModelAction({action:'key',key:'ctrl + c'}).action.key,'CTRL+C')
   for (const raw of [{action:'scroll', x:50, y:75, dy:300}, {action:'drag',x:0,y:500,toX:800,toY:1000}]) {
     assert.ok(validateAction(normalizeModelAction(raw).action,bounds).ok)
     assert.equal(validateAction(normalizeModelAction({...raw,x:1001}).action,bounds).ok,false)
