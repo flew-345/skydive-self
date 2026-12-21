@@ -54,6 +54,7 @@ function stop(reason) {
   sky.stop(reason)
 }
 sky.onReady(() => { if (stream) state('listening') })
+sky.onProcessing(() => { if (stream) state('busy') })
 async function listen() {
   const id = ++epoch
   state('starting')
@@ -74,7 +75,9 @@ async function listen() {
     const gate = new SpeechGate({
       begin: () => { state('listening'); sky.begin() },
       audio: chunk => sky.pcm(chunk),
-      finish: () => { state('busy'); sky.finish() }
+      // Turn boundaries are detected by Qwen's semantic VAD. The local gate
+      // only starts a turn and keeps a little pre-roll; it no longer commits.
+      finish: () => { sky.finish() }
     })
     $('wave').style.setProperty('--level', '.14')
     worklet.port.onmessage = ({ data }) => {

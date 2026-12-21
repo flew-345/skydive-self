@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeControlLabel, pickControl } from '../src/native/uia.mjs'
+import { normalizeControlLabel, pickControl, UiaBridge } from '../src/native/uia.mjs'
 
 test('normalizes accessible labels across case, width and punctuation', () => {
   assert.equal(normalizeControlLabel('  Save  note！'), 'savenote')
@@ -32,4 +32,20 @@ test('accepts a label prefix on the target control only', () => {
   assert.equal(pickControl([node], 'Save note', { x: 10, y: 10 }), node)
   assert.equal(pickControl([node], 'Save', { x: 10, y: 10 }), node)
   assert.equal(pickControl([node], 'note', { x: 10, y: 10 }), null)
+})
+
+test('prefetch caches a snapshot for the same foreground window only', async () => {
+  const bridge = new UiaBridge({ scriptPath: 'unused' })
+  let calls = 0
+  bridge.request = async payload => {
+    calls++
+    return { id: payload.id, ok: true, nodes: [{ name: '保存', type: 'Button', x: 10, y: 20, w: 80, h: 30, enabled: true }] }
+  }
+  await bridge.prefetch(42)
+  const same = await bridge.snapshot(42)
+  assert.equal(calls, 1)
+  assert.equal(same.nodes[0].name, '保存')
+  await bridge.snapshot(43)
+  assert.equal(calls, 2)
+  bridge.close()
 })

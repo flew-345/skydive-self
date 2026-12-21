@@ -19,7 +19,7 @@ function fixture(t, overrides) {
   const turn = new QwenTurn('fake', {
     capture: async () => ({ image: 'frame' + ++count, bounds: { width: 1920, height: 1080 } }),
     caption: s => captions.push(s), act: a => actions.push(a), complete: s => stops.push(s), stop: s => stops.push(s), ...overrides
-  }, FakeSocket)
+  }, FakeSocket, { manual: true })
   t.after(() => turn.end())
   const event = (type, data={}) => turn.receive(JSON.stringify({type,...data}))
   async function start() {

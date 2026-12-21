@@ -5,6 +5,7 @@ import { ALLOWED_KEYS, validateAction } from '../agent/action-validator.mjs'
 
 const endpoint = 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.5-omni-plus-realtime'
 const MAX_CORRECTIONS = 3
+const VAD_DETECTION = { type: 'semantic_vad', threshold: 0.1, prefix_padding_ms: 500, silence_duration_ms: 900 }
 const coordinate = { type: 'number', minimum: 0, maximum: 1000 }
 const delta = { type: 'number', minimum: -1000, maximum: 1000 }
 const session = {
@@ -17,7 +18,7 @@ const session = {
     '要打开应用、浏览器、文件管理器或常用目录时必须优先调用 open_apps，无论屏幕上是否有图标。多项连续启动按原顺序一起放入 targets，例如先打开文件夹再打开浏览器使用 ["文件资源管理器","默认浏览器"]。未指定名称的文件夹就是文件资源管理器。不能猜任务栏坐标。打开后还有点击、输入或搜索等步骤时写在 remaining 并继续完成。',
     '操作应用内部控件用 desktop_action。看最新截图，优先用鼠标；编辑和导航可以用工具允许的安全快捷键（如 CTRL+C/V/X/A/Z/S/F、TAB、ESC、方向键、HOME/END、PAGEUP/PAGEDOWN）。不要用 WIN+R、CTRL+ALT+DELETE 等系统级组合，不要用键盘启动程序或执行命令。关当前页就点当前标签上的关闭叉号，不要误关整个应用。打开可见文件夹请双击图标。需要菜单就右击或点击菜单按钮，找不到先滚动查看。目标不明确就停下询问。',
     '每个操作后根据新截图核实效果。用户连续说话时联系上下文，但已完成的指令不要重复执行。听到取消、停止就停止。遇到无语音、背景噪声或不明确的话不要操作。',
-    '图像覆盖主显示器，坐标归一化为左上 (0,0) 到右下 (1000,1000)。点击控件中心。点击有文字标签的控件时，把控件上的原文填进 target（例如「保存」「搜索」），客户端会用本机无障碍树把落点对齐到该控件中心；没有文字的图标可以省略 target。输入文字前先点击输入框；需要清空已有内容时可用 CTRL+A 后 type。需要回车或退格时用 key。弹出菜单、启动应用或页面加载可能较慢时先用 wait 等待，不要立刻重复点击。滚动用位置和 dy，正值向下。',
+    '图像覆盖主显示器，坐标归一化为左上 (0,0) 到右下 (1000,1000)。当前对话里已经提供最新屏幕截图，需要操作时直接调用工具，不要让用户再提供坐标或截图。x、y 必须是单个整数数字，不要用数组、字符串或带单位的值。点击控件中心。点击有文字标签的控件时，把控件上的原文填进 target（例如「保存」「搜索」），客户端会用本机无障碍树把落点对齐到该控件中心；没有文字的图标可以省略 target。输入文字前先点击输入框；需要清空已有内容时可用 CTRL+A 后 type。需要回车或退格时用 key。弹出菜单、启动应用或页面加载可能较慢时先用 wait 等待，不要立刻重复点击。滚动用位置和 dy，正值向下。',
     '仅做低风险操作。禁止执行命令、访问凭据或更改安全设置。涉及发送、删除、付费、授权等操作时，调用 ask 并停下让用户自行完成。',
     '不要重复无效操作。完成时简短说明结果，不能完成时说明原因。'
   ].join(''),
@@ -28,7 +29,7 @@ const session = {
       remaining: { type: 'string', description:'启动后仍需执行的用户要求，若无则留空。' }
     } }
   } }, { type: 'function', function: {
-    name: 'desktop_action', description: '一次一个操作，只填写需要的字段。click 在 x,y 点击，双击 count=2，右击 button=right。move 悬停。drag 从 x,y 按下左键拖到 toX,toY。scroll 在 x,y 位置滚动。type 输入文字。ask 和 done 用 text 结束本轮。',
+    name: 'desktop_action', description: '一次一个操作，只填写需要的字段。x、y、toX、toY、dx、dy 必须是单个数字，不能是数组。click 在 x,y 点击，双击 count=2，右击 button=right。move 悬停。drag 从 x,y 按下左键拖到 toX,toY。scroll 在 x,y 位置滚动。type 输入文字。ask 和 done 用 text 结束本轮。',
     parameters: { type: 'object', required: ['action'], properties: {
       action: { type: 'string', enum: ['click', 'move', 'drag', 'scroll', 'type', 'key', 'wait', 'ask', 'done'] },
       x: coordinate, y: coordinate, toX: coordinate, toY: coordinate,
@@ -41,6 +42,7 @@ const session = {
   } }],
   tool_choice: 'auto', max_tokens: 600
 }
+const sessionFor = vad => ({ ...session, turn_detection: vad ? VAD_DETECTION : null })
 
 function failure(code) {
   if (/401|403|auth|invalid.*key|accessdenied/i.test(code)) return '请检查百炼北京地域的 API Key 和模型权限'
@@ -50,7 +52,7 @@ function failure(code) {
 
 // Completed commands reuse the same realtime conversation until stopped or interrupted.
 export class QwenTurn {
-  constructor(key, hooks, Socket = WebSocket) {
+  constructor(key, hooks, Socket = WebSocket, options = {}) {
     this.hooks = hooks
     this.phase = 'connecting'
     this.pending = []
@@ -58,6 +60,13 @@ export class QwenTurn {
     this.launched = new Set()
     this.corrections = 0
     this.sequence = 0
+    // Production uses Qwen's server-side semantic VAD. Manual mode stays
+    // available for deterministic unit tests and legacy fallback.
+    this.autoVad = !options.manual
+    this.vadEnabled = this.autoVad
+    this.sessionChange = null
+    this.audioAppended = false
+    this.pendingImage = null
     this.socket = new Socket(endpoint, {
       headers: { Authorization: 'Bearer ' + key }, handshakeTimeout: 12000,
       perMessageDeflate: false, maxPayload: 2 * 1024 * 1024
@@ -83,11 +92,33 @@ export class QwenTurn {
   }
   audio(bytes) {
     if (this.finished || this.phase === 'closed') return
-    if (this.phase === 'listening') this.send('input_audio_buffer.append', { audio: bytes.toString('base64') })
-    else this.pending.push(bytes)
+    if (this.phase === 'listening') {
+      this.send('input_audio_buffer.append', { audio: bytes.toString('base64') })
+      this.audioAppended = true
+      this.flushPendingImage()
+    } else if (this.phase === 'connecting' || this.phase === 'configuring') {
+      this.pending.push(bytes)
+    }
+  }
+  image(frame) {
+    if (!this.autoVad || !this.vadEnabled || !frame?.image || this.phase === 'closed') return
+    this.frame = frame
+    if (this.phase === 'listening' && this.audioAppended) this.send('input_image_buffer.append', { image: frame.image })
+    else if (['connecting', 'configuring', 'listening'].includes(this.phase)) this.pendingImage = frame.image
+  }
+  flushPendingImage() {
+    if (!this.pendingImage || !this.autoVad || !this.vadEnabled || !this.audioAppended || this.phase !== 'listening') return
+    this.send('input_image_buffer.append', { image: this.pendingImage })
+    this.pendingImage = null
+  }
+  flushPendingMedia() {
+    for (const bytes of this.pending) this.send('input_audio_buffer.append', { audio: bytes.toString('base64') })
+    if (this.pending.length) this.audioAppended = true
+    this.pending = []
+    this.flushPendingImage()
   }
   finish() {
-    if (this.finished || this.phase === 'closed') return
+    if (this.autoVad || this.finished || this.phase === 'closed') return
     this.finished = true
     if (this.phase === 'listening') this.observe()
   }
@@ -113,30 +144,56 @@ export class QwenTurn {
       if (this.phase === 'ready' || this.steps || this.transcribed) return
       if (event.type.endsWith('.delta')) {
         const text = (event.text ?? '') + (event.stash ?? '')
-        if (text.trim()) this.hooks.transcript?.(text)
+        if (text.trim()) { this.hooks.transcript?.(text); this.hooks.prepare?.(text) }
       } else if (event.type.endsWith('.completed')) {
         this.transcribed = true
-        if (event.transcript?.trim()) this.hooks.transcript?.(event.transcript)
+        if (event.transcript?.trim()) { this.hooks.transcript?.(event.transcript); this.hooks.prepare?.(event.transcript) }
       }
       return
     }
     if (event.type === 'error') return this.end(failure(String(event.error?.code)))
     if (event.type === 'session.created' && this.phase === 'connecting') {
       this.phase = 'configuring'
-      this.send('session.update', { session })
-    } else if (event.type === 'session.updated' && this.phase === 'configuring') {
-      this.phase = 'listening'
-      this.timeout(65000)
-      for (const bytes of this.pending) this.send('input_audio_buffer.append', { audio: bytes.toString('base64') })
-      this.pending = []
-      if (this.finished) await this.observe()
-    } else if (event.type === 'input_audio_buffer.committed' && this.phase === 'committing') {
-      this.phase = 'reply'
-      this.timeout(35000)
-      this.calls = new Map()
-      this.text = ''
-      this.send('response.create')
-    } else if (this.phase === 'reply') {
+      this.send('session.update', { session: sessionFor(this.autoVad) })
+      return
+    }
+    if (event.type === 'session.updated') {
+      if (this.sessionChange) {
+        const change = this.sessionChange
+        this.sessionChange = null
+        clearTimeout(change.timer)
+        this.vadEnabled = change.enabled
+        change.resolve()
+      }
+      if (this.phase === 'configuring') {
+        this.vadEnabled = this.autoVad
+        this.phase = 'listening'
+        this.timeout(65000)
+        this.flushPendingMedia()
+        if (this.finished) await this.observe()
+      }
+      return
+    }
+    if (event.type === 'input_audio_buffer.committed') {
+      if (this.phase === 'committing') {
+        this.phase = 'reply'
+        this.timeout(35000)
+        this.calls = new Map()
+        this.text = ''
+        this.send('response.create')
+      } else if (this.autoVad && this.vadEnabled && (this.phase === 'listening' || this.phase === 'reply')) {
+        // Server VAD auto-commits and creates its own response. Do not send response.create here.
+        this.phase = 'reply'
+        this.timeout(35000)
+        this.calls = new Map()
+        this.text = ''
+        this.audioAppended = false
+        this.pendingImage = null
+        this.hooks.committed?.()
+      }
+      return
+    }
+    if (this.phase === 'reply') {
       if (event.type === 'response.text.delta' || event.type === 'response.text.done') {
         this.text = event.text ?? this.text + (event.delta ?? '')
         this.hooks.caption(this.text)
@@ -162,6 +219,11 @@ export class QwenTurn {
     }
     const calls = [...this.calls.values()]
     if (calls.some(c => !c.call_id || !['desktop_action','open_apps','open_app'].includes(c.name))) return this.end('没有执行不明确的操作')
+    if (!this.frame) {
+      const frame = await this.nextFrame()
+      if (!frame || this.phase === 'closed') return
+      this.frame = frame
+    }
     const requests = calls.map(call => {
       let args
       try { args = typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments } catch {}
@@ -211,7 +273,19 @@ export class QwenTurn {
     if (this.phase === 'closed') return
     if (!['wait','move'].includes(action.name)) this.remaining = null
     this.lastAction = signature
+    // Execute the first action immediately while the VAD session is still in
+    // its auto mode. Switch to manual mode in parallel with the fresh capture,
+    // because only a tool follow-up needs to attach a new screenshot.
+    let switching = null
+    if (this.autoVad && this.vadEnabled) {
+      switching = this.setTurnDetection(false).catch(error => error)
+    }
     const next = await this.nextFrame()
+    if (switching) {
+      const error = await switching
+      if (error) return this.end('无法切换到操作模式，请重新开启对话')
+      if (this.phase === 'closed') return
+    }
     if (!next || this.phase === 'closed') return
     this.unchanged = next.image === this.frame.image
     this.output(call, { ok: true, screenChanged: !this.unchanged, step: this.steps })
@@ -233,6 +307,21 @@ export class QwenTurn {
   async nextFrame() {
     try { return await this.hooks.capture() }
     catch { this.end('无法确认最新屏幕，已暂停后续操作') }
+  }
+  async setTurnDetection(enabled) {
+    if (this.phase === 'closed' || !this.autoVad || this.vadEnabled === enabled) return
+    this.send('input_audio_buffer.clear')
+    await new Promise(resolve => setTimeout(resolve, 80))
+    if (this.phase === 'closed') throw Error('closed')
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.sessionChange) { this.sessionChange = null; reject(Error('session update timeout')) }
+      }, 12000)
+      this.sessionChange = { enabled: Boolean(enabled), resolve, reject, timer }
+      this.send('session.update', { session: sessionFor(Boolean(enabled)) })
+    })
+    if (this.phase === 'closed') throw Error('closed')
+    this.vadEnabled = Boolean(enabled)
   }
   async launchSequence(requests) {
     if (requests.reduce((n,r)=>n+r.launch.targets.length,0)>6) return this.end('一次请打开不超过六个应用')
@@ -265,6 +354,10 @@ export class QwenTurn {
       this.output(call, {ok:!failed, results, remaining:launch.remaining,
         instruction: failed ? '当前步骤未确认。告诉用户具体原因，不能声称完成。' : '根据最新画面继续剩余步骤，完成后简短回答。'})
     }
+    if (this.autoVad && this.vadEnabled) {
+      try { await this.setTurnDetection(false) } catch { return this.end('无法切换到操作模式，请重新开启对话') }
+      if (this.phase === 'closed') return
+    }
     this.lastAction = null
     this.unchanged = false
     await this.observe(this.frame)
@@ -272,7 +365,12 @@ export class QwenTurn {
   output(call, result) {
     this.send('conversation.item.create', { item: { type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) } })
   }
-  complete(message) {
+  async complete(message) {
+    if (this.phase === 'closed') return
+    if (this.autoVad && !this.vadEnabled) {
+      try { await this.setTurnDetection(true) } catch { return this.end('实时对话模式切换失败，请重新开启对话') }
+      if (this.phase === 'closed') return
+    }
     clearTimeout(this.timer)
     this.phase = 'ready'
     this.frame = null
@@ -287,6 +385,9 @@ export class QwenTurn {
     this.reminded = false
     this.corrections = 0
     this.transcribed = this.finished = false
+    this.pending = []
+    this.pendingImage = null
+    this.audioAppended = false
     this.phase = 'listening'
     this.timeout(65000)
   }
@@ -295,7 +396,14 @@ export class QwenTurn {
     const wasReady = this.phase === 'ready'
     this.phase = 'closed'
     clearTimeout(this.timer)
+    if (this.sessionChange) {
+      const change = this.sessionChange
+      this.sessionChange = null
+      clearTimeout(change.timer)
+      change.reject(Error('closed'))
+    }
     this.pending = []
+    this.pendingImage = null
     this.frame = null
     this.socket.terminate()
     this.hooks.stop(message, wasReady)

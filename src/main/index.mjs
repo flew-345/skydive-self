@@ -8,6 +8,9 @@ import { QwenTurn } from '../provider-broker/qwen.mjs'
 import { capturePrimary, perform } from './desktop.mjs'
 
 let panel, overlay, driver, launchApp, grounder, keyPath, turn, controller, hideTimer
+let latestFrame = null
+let frameStreamId = 0
+let lastPrepareAt = 0
 let hasKey = false
 let expanded = false
 let quitting = false
@@ -49,9 +52,50 @@ function display(data, ms = 0) {
   send(overlay, 'display', data)
   if (ms) hideTimer = setTimeout(() => display(null), ms)
 }
+async function captureScreen() {
+  if (!driver) throw Error('没有可用的桌面驱动')
+  const frame = await capturePrimary(screen, desktopCapturer, driver)
+  latestFrame = frame
+  return frame
+}
+function stopFrameStream() {
+  ++frameStreamId
+}
+function startFrameStream(connection) {
+  const id = ++frameStreamId
+  // A frame from the previous action is usually still current; send it
+  // immediately so even a very short utterance has visual context.
+  if (latestFrame && Date.now() - latestFrame.time < 15000 &&
+      driver?.foreground?.() === latestFrame.foreground) {
+    connection.image(latestFrame)
+  }
+  const loop = async () => {
+    while (id === frameStreamId && turn === connection && connection.phase !== 'closed') {
+      const started = performance.now()
+      let frame = null
+      try { frame = await captureScreen() } catch {}
+      if (id !== frameStreamId || turn !== connection || connection.phase === 'closed') return
+      if (frame) connection.image(frame)
+      const wait = Math.max(0, 1000 - (performance.now() - started))
+      if (wait) await new Promise(resolve => setTimeout(resolve, wait))
+    }
+  }
+  loop().catch(() => {})
+}
+function prepareFromTranscript(text) {
+  if (!grounder || !driver || !text) return
+  const now = performance.now()
+  if (now - lastPrepareAt < 500) return
+  lastPrepareAt = now
+  try {
+    const hwnd = driver.foreground()
+    if (hwnd) grounder.prefetch(hwnd).catch(() => {})
+  } catch {}
+}
 // The microphone belongs to the conversation, not to a single utterance.
 let activeKey = ''
 function endConnection() {
+  stopFrameStream()
   controller?.abort()
   controller = null
   const old = turn
@@ -77,23 +121,31 @@ function beginUtterance() {
   // An interrupted operation must never execute late actions in a new turn.
   if (turn && turn.phase !== 'ready') endConnection()
   controller = new AbortController()
-  if (turn) { turn.resume(); return }
+  lastPrepareAt = 0
+  if (turn) { turn.resume(); startFrameStream(turn); return }
   const connection = new QwenTurn(activeKey, {
-    capture: () => capturePrimary(screen, desktopCapturer, driver),
+    capture: captureScreen,
     launch: (name, frame) => launchApp(name, controller.signal, frame),
     ground: (action, frame) => grounder ? grounder.groundClick(action, frame, screen) : action,
     act: (action, frame) => perform(action, frame, { driver, screen, panel, overlay, signal: controller.signal,
       pointer: point => display({ point }) }),
     transcript: heard => display({ heard }),
+    prepare: prepareFromTranscript,
     caption: text => display({ text }),
+    committed: () => {
+      stopFrameStream()
+      send(panel, 'processing')
+    },
     complete: message => {
       if (connection !== turn) return
+      stopFrameStream()
       controller = null
       send(panel, 'listening')
       showResult(message)
     },
     stop: (message, wasReady) => {
       if (connection !== turn) return
+      stopFrameStream()
       controller?.abort()
       controller = turn = null
       if (!wasReady) {
@@ -103,6 +155,7 @@ function beginUtterance() {
     }
   })
   turn = connection
+  startFrameStream(connection)
 }
 
 function registerActions() {
@@ -143,6 +196,8 @@ function registerActions() {
         })
         grounder.warm()
       }
+      latestFrame = null
+      captureScreen().catch(() => {})
       globalShortcut.register('Escape', () => cancel())
       return true
     } catch {
@@ -162,6 +217,7 @@ function registerActions() {
   })
   ipcMain.on('finish', event => {
     if (!trusted(event) || !activeKey) return
+    stopFrameStream()
     if (turn) turn.finish()
     else send(panel, 'listening')
   })

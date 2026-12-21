@@ -33,12 +33,16 @@ registerHooks({ resolve(specifier, context, next) {
   if (specifier !== 'ws') return next(specifier, context)
   const code = `import { EventEmitter } from 'node:events'
     export class WebSocket extends EventEmitter {
-      constructor() { super(); this.event('session.created') }
+      constructor() { super(); this.audio = 0; this.vad = false; this.event('session.created') }
       event(type,data={}) { setTimeout(()=>this.emit('message',JSON.stringify({type,...data})),15) }
       send(raw) {
         const e=JSON.parse(raw)
-        if(e.type==='session.update')this.event('session.updated')
-        if(e.type==='input_audio_buffer.append')globalThis.testAudio()
+        if(e.type==='session.update'){this.vad=e.session?.turn_detection?.type==='semantic_vad';this.event('session.updated')}
+        if(e.type==='input_audio_buffer.append'){
+          globalThis.testAudio()
+          // Simulate server VAD auto-commit after a short burst of speech.
+          if(this.vad && ++this.audio===4){this.audio=0;this.event('input_audio_buffer.committed');this.event('response.done',{response:{status:'completed',output:[{type:'message',content:[{text:'已收到语音。'}]}]}})}
+        }
         if(e.type==='input_audio_buffer.commit')this.event('input_audio_buffer.committed')
         if(e.type==='response.create'){
           this.event('response.text.delta',{delta:'已收到语音。'})
@@ -81,7 +85,7 @@ try {
   assert.equal(panel.isFocused(), false)
   console.log('Compact bounds',panel.getBounds(),'focus',panel.isFocused(), 'overlay',overlay.getBounds())
   await js('document.querySelector("#mic").click()')
-  await delay(1400)
+  await delay(2200)
   console.log('Microphone',await js('document.querySelector("#bar").dataset.mode'),audio,'status',await text())
   assert(audio>1)
   await until(async()=>await text()==='已收到语音。','captions')

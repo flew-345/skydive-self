@@ -10,6 +10,7 @@ if (process.argv.includes('--skydive-overlay')) {
     start: () => ipcRenderer.invoke('start'),
     begin: () => ipcRenderer.send('begin'),
     onReady: on('listening'),
+    onProcessing: on('processing'),
     pcm: bytes => ipcRenderer.send('pcm', bytes),
     finish: () => ipcRenderer.send('finish'),
     stop: reason => ipcRenderer.send('stop', reason),

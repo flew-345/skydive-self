@@ -57,6 +57,7 @@ export class UiaBridge {
     this.pending = new Map()
     this.disabled = false
     this.closed = false
+    this.cache = null
   }
 
   start() {
@@ -128,10 +129,20 @@ export class UiaBridge {
     this.request({ cmd: 'ping' }, 1500).catch(() => {})
   }
 
-  async snapshot(hwnd, { budgetMs = 220, timeoutMs = this.timeoutMs } = {}) {
+  async snapshot(hwnd, { budgetMs = 220, timeoutMs = this.timeoutMs, fresh = false } = {}) {
     if (hwnd == null) return null
+    if (!fresh && this.cache && this.cache.hwnd === String(hwnd) && performance.now() - this.cache.at < 1800) return this.cache.snapshot
     const result = await this.request({ cmd: 'snapshot', hwnd: String(hwnd), budgetMs }, timeoutMs)
     return result && result.ok ? result : null
+  }
+
+  // Partial transcription is only used to warm this cache. It never executes
+  // an action by itself; a fresh foreground/accessibility check still happens
+  // if the cached snapshot is stale or the foreground window changed.
+  async prefetch(hwnd) {
+    if (this.closed || this.disabled || hwnd == null) return
+    const result = await this.snapshot(hwnd, { fresh: true })
+    if (result?.nodes?.length) this.cache = { hwnd: String(hwnd), at: performance.now(), snapshot: result }
   }
 
   async groundClick(action, frame, screen) {
