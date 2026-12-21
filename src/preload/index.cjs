@@ -1,0 +1,18 @@
+const { contextBridge, ipcRenderer } = require('electron')
+const on = name => fn => { ipcRenderer.on(name, (_event, value) => fn(value)) }
+if (process.argv.includes('--skydive-overlay')) {
+  contextBridge.exposeInMainWorld('onDisplay', on('display'))
+} else {
+  contextBridge.exposeInMainWorld('sky', {
+    close: () => ipcRenderer.send('close'),
+    settings: open => ipcRenderer.send('settings', open),
+    save: key => ipcRenderer.invoke('save', key),
+    start: () => ipcRenderer.invoke('start'),
+    begin: () => ipcRenderer.send('begin'),
+    onReady: on('listening'),
+    pcm: bytes => ipcRenderer.send('pcm', bytes),
+    finish: () => ipcRenderer.send('finish'),
+    stop: reason => ipcRenderer.send('stop', reason),
+    onIdle: on('idle'), onPanel: on('panel')
+  })
+}

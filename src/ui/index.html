@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; worker-src 'self'">
+  <title>Skydive Self</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <main id="bar" hidden>
+    <button id="mic" aria-label="开始说话" title="开启连续对话">
+      <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0m-7 7v4m-4 0h8"/></svg>
+      <span id="wave"><i></i><i></i><i></i><i></i><i></i></span>
+      <span id="stop"></span>
+    </button>
+    <div id="state" title="拖动悬浮条">点我说话</div>
+    <button id="key" title="更换千问密钥" aria-label="更换密钥">
+      <svg viewBox="0 0 24 24"><path d="M14 13a5.5 5.5 0 1 0-3-3l-8 8v3h4v-3h3v-2z"/><circle cx="16" cy="8" r=".7"/></svg>
+    </button>
+    <button class="close" aria-label="退出" title="退出"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+  </main>
+  <form id="setup" hidden>
+    <header>
+      <svg viewBox="0 0 24 24"><path d="M3 10v4m4-9v14m5-17v20m5-16v12m4-8v4"/></svg>
+      Skydive Self
+      <button class="close" type="button" title="退出" aria-label="退出"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></svg></button>
+    </header>
+    <label for="token">千问 API Key <span>阿里云百炼 · 北京</span></label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="sk-…" maxlength="515" required>
+    <p id="hint" role="status"></p>
+    <footer>
+      <button id="back" type="button" hidden>取消</button>
+      <button id="save">保存密钥</button>
+    </footer>
+  </form>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

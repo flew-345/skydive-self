@@ -1,0 +1,110 @@
+// Run with Electron. No real audio, model requests, desktop images or input.
+import { app, BrowserWindow, desktopCapturer, globalShortcut, nativeImage } from 'electron'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { registerHooks } from 'node:module'
+import { setTimeout as delay } from 'node:timers/promises'
+import assert from 'node:assert/strict'
+
+const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'sky-check-'))
+app.setPath('userData', temp)
+app.commandLine.appendSwitch('use-fake-device-for-media-stream')
+const sample=Buffer.alloc(44+32000*6)
+sample.write('RIFF')
+sample.writeUInt32LE(sample.length-8,4)
+sample.write('WAVEfmt ',8)
+sample.writeUInt32LE(16,16)
+sample.writeUInt16LE(1,20)
+sample.writeUInt16LE(1,22)
+sample.writeUInt32LE(16000,24)
+sample.writeUInt32LE(32000,28)
+sample.writeUInt16LE(2,32)
+sample.writeUInt16LE(16,34)
+sample.write('data',36)
+sample.writeUInt32LE(sample.length-44,40)
+for(let i=0;i<16000;i++)sample.writeInt16LE(Math.round(13000*Math.sin(i*.16)),44+i*2)
+fs.writeFileSync(path.join(temp,'speech.wav'),sample)
+app.commandLine.appendSwitch('use-file-for-fake-audio-capture',path.join(temp,'speech.wav')+'%noloop')
+let audio = 0
+globalThis.testAudio = () => audio++
+registerHooks({ resolve(specifier, context, next) {
+  if (specifier !== 'ws') return next(specifier, context)
+  const code = `import { EventEmitter } from 'node:events'
+    export class WebSocket extends EventEmitter {
+      constructor() { super(); this.event('session.created') }
+      event(type,data={}) { setTimeout(()=>this.emit('message',JSON.stringify({type,...data})),15) }
+      send(raw) {
+        const e=JSON.parse(raw)
+        if(e.type==='session.update')this.event('session.updated')
+        if(e.type==='input_audio_buffer.append')globalThis.testAudio()
+        if(e.type==='input_audio_buffer.commit')this.event('input_audio_buffer.committed')
+        if(e.type==='response.create'){
+          this.event('response.text.delta',{delta:'已收到语音。'})
+          this.event('response.done',{response:{status:'completed',output:[]}})
+        }
+      }
+      terminate() {}
+    }`
+  return { url: 'data:text/javascript,'+encodeURIComponent(code), shortCircuit:true }
+}})
+desktopCapturer.getSources = async () => [{ display_id: String((await import('electron')).screen.getPrimaryDisplay().id),
+  thumbnail: nativeImage.createFromBitmap(Buffer.alloc(100*100*4,255), {width:100,height:100}) }]
+app.on('web-contents-created', (_,wc) => wc.on('console-message',details => {if(details.level==='error')console.log('renderer',details.message)}))
+const until = async (fn, label) => {
+  for (let i=0;i<75;i++) { if(await fn())return; await delay(80) }
+  throw Error('Timeout: '+label)
+}
+const watchdog=setTimeout(()=>app.exit(2),22000)
+async function run() {
+try {
+  const archive = process.argv[2]
+  await import(archive ? pathToFileURL(path.join(archive,'src/main/index.mjs')).href : '../src/main/index.mjs')
+  await app.whenReady()
+  let panel
+  await until(()=>{ panel=BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Skydive Self');return panel?.isVisible() },'setup')
+  const overlay=BrowserWindow.getAllWindows().find(w=>w!==panel)
+  const js=source=>panel.webContents.executeJavaScript(source,true)
+  const text=()=>overlay.webContents.executeJavaScript("document.querySelector('#caption').textContent")
+  const shot=async name=>{
+    await delay(300)
+    fs.writeFileSync(path.join(temp,name+'.png'),(await panel.webContents.capturePage()).toPNG())
+  }
+  console.log('UI images',temp)
+  await until(()=>js('!document.querySelector("#setup").hidden'),'render')
+  await shot('setup')
+  await js('document.querySelector("#token").value="sk-dummy-dummy-12345";document.querySelector("#save").click()')
+  await until(()=>js('!document.querySelector("#bar").hidden'),'save')
+  assert(!fs.readFileSync(path.join(temp,'qwen.key')).includes('sk-dummy'))
+  await shot('bar')
+  assert.equal(panel.isFocused(), false)
+  console.log('Compact bounds',panel.getBounds(),'focus',panel.isFocused(), 'overlay',overlay.getBounds())
+  await js('document.querySelector("#mic").click()')
+  await delay(1400)
+  console.log('Microphone',await js('document.querySelector("#bar").dataset.mode'),audio,'status',await text())
+  assert(audio>1)
+  await until(async()=>await text()==='已收到语音。','captions')
+  assert(globalShortcut.isRegistered('Escape'))
+  assert.equal(await js('document.querySelector("#bar").dataset.mode'),'listening')
+  await js('document.querySelector("#mic").click()')
+  await until(async()=>await text()==='已停止','cancel')
+  assert(!globalShortcut.isRegistered('Escape'))
+  const encrypted=fs.readFileSync(path.join(temp,'qwen.key'))
+  await js('document.querySelector("#key").click()')
+  await until(()=>js('!document.querySelector("#setup").hidden'),'key settings')
+  assert.equal(await js('document.querySelector("#token").value'),'')
+  for (let n=0; n<4; n++) {
+    await js('document.querySelector("#back").click()')
+    await until(()=>js('!document.querySelector("#bar").hidden'),'dismiss')
+    assert.equal(panel.isFocused(), false)
+    await js('document.querySelector("#key").click()')
+    await until(()=>js('!document.querySelector("#setup").hidden'),'reopen')
+  }
+  assert.deepEqual(fs.readFileSync(path.join(temp,'qwen.key')),encrypted)
+  clearTimeout(watchdog)
+  console.log('Smoke passed. Closing panel.')
+  panel.close()
+} catch (err) { console.error(err); app.exit(1) }
+}
+run()

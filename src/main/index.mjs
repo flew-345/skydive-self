@@ -1,0 +1,228 @@
+import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, powerMonitor, safeStorage, screen, session } from 'electron'
+import path from 'node:path'
+import fs from 'node:fs'
+import { createWindowsInputDriver } from '../native/windows-input.mjs'
+import { createLauncher } from './launcher.mjs'
+import { QwenTurn } from '../provider-broker/qwen.mjs'
+import { capturePrimary, perform } from './desktop.mjs'
+
+let panel, overlay, driver, launchApp, keyPath, turn, controller, hideTimer
+let hasKey = false
+let expanded = false
+let quitting = false
+const alive = win => win && !win.isDestroyed() && !win.webContents.isDestroyed()
+const trusted = event => alive(panel) && event.sender === panel.webContents
+function send(win, channel, data) {
+  if (alive(win) && !quitting) win.webContents.send(channel, data)
+}
+
+async function readKey() {
+  try { return (await safeStorage.decryptStringAsync(fs.readFileSync(keyPath))).result }
+  catch { return '' }
+}
+
+function layout(open, reset = false) {
+  const area = screen.getPrimaryDisplay().workArea
+  const width = open ? 348 : 224
+  const height = open ? 244 : 66
+  const rect = panel.getBounds()
+  const right = reset ? area.x + area.width - 20 : rect.x + rect.width
+  const bottom = reset ? area.y + area.height - 18 : rect.y + rect.height
+  const x = Math.max(area.x, Math.min(area.x + area.width, right) - width)
+  const y = Math.max(area.y, Math.min(area.y + area.height, bottom) - height)
+  // On Windows WS_EX_NOACTIVATE alone doesn't release an already active HWND.
+  if (expanded && !open) panel.hide()
+  expanded = open
+  panel.setFocusable(open)
+  panel.setBounds({ x, y, width, height })
+  if (open) { panel.show(); panel.focus() }
+  else panel.showInactive()
+  send(panel, 'panel', { open, saved: hasKey })
+}
+
+function display(data, ms = 0) {
+  if (!alive(overlay) || quitting) return
+  clearTimeout(hideTimer)
+  if (!data) { overlay.hide(); return }
+  if (!overlay.isVisible()) overlay.showInactive()
+  send(overlay, 'display', data)
+  if (ms) hideTimer = setTimeout(() => display(null), ms)
+}
+// The microphone belongs to the conversation, not to a single utterance.
+let activeKey = ''
+function endConnection() {
+  controller?.abort()
+  controller = null
+  const old = turn
+  turn = null
+  old?.end()
+}
+function showResult(message) {
+  display(message ? { text: message, final: true } : null, Math.min(20000, 4500 + (message?.length ?? 0) * 160))
+}
+function cancel(message = '已停止') {
+  const active = Boolean(activeKey)
+  activeKey = ''
+  endConnection()
+  if (globalShortcut.isRegistered('Escape')) globalShortcut.unregister('Escape')
+  send(panel, 'idle')
+  showResult(active ? message : null)
+}
+
+function beginUtterance() {
+  if (!activeKey || quitting) return
+  display(null)
+  send(overlay, 'display', { reset: true })
+  // An interrupted operation must never execute late actions in a new turn.
+  if (turn && turn.phase !== 'ready') endConnection()
+  controller = new AbortController()
+  if (turn) { turn.resume(); return }
+  const connection = new QwenTurn(activeKey, {
+    capture: () => capturePrimary(screen, desktopCapturer, driver),
+    launch: (name, frame) => launchApp(name, controller.signal, frame),
+    act: (action, frame) => perform(action, frame, { driver, screen, panel, overlay, signal: controller.signal,
+      pointer: point => display({ point }) }),
+    transcript: heard => display({ heard }),
+    caption: text => display({ text }),
+    complete: message => {
+      if (connection !== turn) return
+      controller = null
+      send(panel, 'listening')
+      showResult(message)
+    },
+    stop: (message, wasReady) => {
+      if (connection !== turn) return
+      controller?.abort()
+      controller = turn = null
+      if (!wasReady) {
+        send(panel, 'listening')
+        showResult(message)
+      }
+    }
+  })
+  turn = connection
+}
+
+function registerActions() {
+  ipcMain.on('close', event => { if (trusted(event)) app.quit() })
+  ipcMain.on('settings', (event, open) => {
+    if (trusted(event) && !activeKey) layout(Boolean(open) || !hasKey)
+  })
+  ipcMain.handle('save', async (event, value) => {
+    if (!trusted(event) || activeKey || !expanded || typeof value !== 'string') return false
+    const key = value.trim()
+    if (!/^sk-[a-zA-Z0-9._-]{8,512}$/.test(key)) return false
+    try {
+      if (!await safeStorage.isAsyncEncryptionAvailable()) throw Error()
+      const encrypted = await safeStorage.encryptStringAsync(key)
+      if (quitting || !trusted(event) || !expanded || activeKey) return false
+      fs.writeFileSync(keyPath + '.new', encrypted)
+      fs.renameSync(keyPath + '.new', keyPath)
+      hasKey = true
+      layout(false)
+      return true
+    } catch { return false }
+  })
+  ipcMain.handle('start', async event => {
+    if (!trusted(event) || expanded || activeKey) return false
+    const key = await readKey()
+    if (quitting || !trusted(event) || expanded || activeKey) return false
+    if (!key) { hasKey = false; layout(true); return false }
+    display(null)
+    try {
+      activeKey = key
+      if (!driver) driver = createWindowsInputDriver(screen)
+      if (!launchApp) launchApp = createLauncher(app)
+      globalShortcut.register('Escape', () => cancel())
+      return true
+    } catch {
+      cancel('桌面控制启动失败，请重新打开 Skydive Self')
+      return false
+    }
+  })
+  ipcMain.on('begin', event => {
+    if (trusted(event)) {
+      try { beginUtterance() } catch { cancel('暂时无法开启千问对话') }
+    }
+  })
+  ipcMain.on('pcm', (event, data) => {
+    if (trusted(event) && turn && data instanceof Uint8Array && data.byteLength === 3200) {
+      try { turn.audio(Buffer.from(data)) } catch { cancel() }
+    }
+  })
+  ipcMain.on('finish', event => {
+    if (!trusted(event) || !activeKey) return
+    if (turn) turn.finish()
+    else send(panel, 'listening')
+  })
+  ipcMain.on('stop', (event, reason) => {
+    if (!trusted(event)) return
+    cancel(reason === 'mic' ? '无法使用麦克风，请检查 Windows 麦克风权限和输入设备' : '已停止')
+  })
+}
+
+function makeWindow(isPanel) {
+  const win = new BrowserWindow({
+    title: isPanel ? 'Skydive Self' : 'Skydive 字幕', show: false, width: 348, height: 244,
+    frame: false, transparent: true, hasShadow: false, resizable: false, maximizable: false,
+    fullscreenable: false, focusable: false, skipTaskbar: !isPanel, alwaysOnTop: true,
+    webPreferences: { preload: path.join(import.meta.dirname, '../preload/index.cjs'),
+      sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+      devTools: false, additionalArguments: isPanel ? [] : ['--skydive-overlay'] }
+  })
+  win.setMenu(null)
+  win.setContentProtection(true)
+  win.setAlwaysOnTop(true, 'screen-saver')
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', event => event.preventDefault())
+  win.webContents.on('render-process-gone', () => { if (!quitting) app.quit() })
+  return win
+}
+
+async function launch() {
+  keyPath = path.join(app.getPath('userData'), 'qwen.key')
+  session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
+    callback(Boolean(activeKey && alive(panel) && wc === panel.webContents && permission === 'media'
+      && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio'))
+  })
+  panel = makeWindow(true)
+  overlay = makeWindow(false)
+  panel.on('closed', () => { if (!quitting) app.quit() })
+  overlay.setBounds(screen.getPrimaryDisplay().bounds)
+  overlay.setIgnoreMouseEvents(true)
+  registerActions()
+  for (const event of ['lock-screen', 'suspend']) powerMonitor.on(event, () => { if (activeKey) cancel() })
+  await Promise.all([panel.loadFile(path.join(import.meta.dirname, '../ui/index.html')),
+    overlay.loadFile(path.join(import.meta.dirname, '../overlay/index.html'))])
+  hasKey = Boolean(await readKey())
+  if (quitting) return
+  layout(!hasKey, true)
+  const reset = () => {
+    if (quitting || !alive(panel) || !alive(overlay)) return
+    cancel()
+    overlay.setBounds(screen.getPrimaryDisplay().bounds)
+    layout(expanded, true)
+  }
+  for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, reset)
+}
+
+if (!app.requestSingleInstanceLock()) app.quit()
+else {
+  app.on('second-instance', () => {
+    if (!quitting && alive(panel) && !panel.webContents.isLoading()) {
+      if (panel.isMinimized()) panel.restore()
+      layout(expanded, true)
+    }
+  })
+  app.on('before-quit', () => {
+    quitting = true
+    clearTimeout(hideTimer)
+    activeKey = ''
+    endConnection()
+    globalShortcut.unregisterAll()
+  })
+  app.whenReady().then(launch).catch(error => {
+    console.error('Skydive startup failed', error)
+    app.quit()
+  })
+}

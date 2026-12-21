@@ -1,0 +1,10 @@
+node_modules/
+dist/
+release/
+.env.local
+.env
+*.key
+*.log
+
+tools/live-data/
+backup-*/
