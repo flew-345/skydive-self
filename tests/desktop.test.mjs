@@ -7,7 +7,7 @@ const screen={getCursorScreenPoint:()=>({x:100,y:100}),getPrimaryDisplay:()=>({b
 test('selects primary screen at high DPI and fits JPEG byte budget',async()=>{
   const qualities=[]
   const capturer={getSources:async opts=>{
-    assert.deepEqual(opts.thumbnailSize,{width:1600,height:1000})
+    assert.deepEqual(opts.thumbnailSize,{width:1728,height:1080})
     return [{display_id:'2'}, {display_id:'5',thumbnail:{isEmpty:()=>false,toJPEG:q=>{
       qualities.push(q)
       return q>70?Buffer.alloc(210000):Buffer.from('pixel')

@@ -5,7 +5,9 @@ export function pointOnDisplay({ x, y, width, height }, nx, ny) {
 }
 
 export function frameSize(width, height) {
-  const scale = Math.min(1, 1600 / width, 1080 / height)
+  // Keep the full 1080p budget allowed by the realtime model. Wider captures
+  // preserve small icons and text, which directly improves click grounding.
+  const scale = Math.min(1, 1920 / width, 1080 / height)
   return { width: Math.round(width * scale), height: Math.round(height * scale) }
 }
 
