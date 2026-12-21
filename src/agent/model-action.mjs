@@ -2,7 +2,7 @@ import { canonicalKey } from './action-validator.mjs'
 
 const ACTION_FIELDS = Object.freeze({
   drag: ['action', 'x', 'y', 'toX', 'toY'],
-  click: ['action', 'x', 'y', 'button', 'count'],
+  click: ['action', 'x', 'y', 'button', 'count', 'target'],
   scroll: ['action', 'x', 'y', 'dx', 'dy'],
   type: ['action', 'text'],
   key: ['action', 'key'],
@@ -23,7 +23,7 @@ export function normalizeModelAction(raw) {
   }
   switch (raw.action) {
     case 'drag': return { ok: true, action: { name: 'drag', x: raw.x, y: raw.y, toX: raw.toX, toY: raw.toY } }
-    case 'click': return { ok: true, action: { name: 'click', x: raw.x, y: raw.y, button: raw.button, count: raw.count } }
+    case 'click': return { ok: true, action: { name: 'click', x: raw.x, y: raw.y, button: raw.button, count: raw.count, target: raw.target } }
     case 'scroll': return { ok: true, action: { name: 'scroll', x: raw.x, y: raw.y, dx: raw.dx ?? 0, dy: raw.dy ?? 0 } }
     case 'type': return { ok: true, action: { name: 'type', text: raw.text } }
     case 'key': return { ok: true, action: { name: 'key', key: canonicalKey(raw.key) } }

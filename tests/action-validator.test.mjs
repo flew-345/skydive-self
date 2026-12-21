@@ -19,3 +19,9 @@ test('limits keys, text and unknown actions', () => {
   assert.equal(validateAction({ name: 'type', text: 'x'.repeat(4001) }, { width: 1, height: 1 }).ok, false)
   assert.equal(validateAction({ name: 'shell', command: 'whoami' }, { width: 1, height: 1 }).ok, false)
 })
+
+test('accepts an optional short click target label and rejects oversized labels', () => {
+  assert.equal(validateAction({ name: 'click', x: 20, y: 30, target: '保存' }, { width: 800, height: 400 }).ok, true)
+  assert.equal(validateAction({ name: 'click', x: 20, y: 30, target: 'x'.repeat(121) }, { width: 800, height: 400 }).ok, false)
+  assert.equal(validateAction({ name: 'click', x: 20, y: 30, target: 7 }, { width: 800, height: 400 }).ok, false)
+})

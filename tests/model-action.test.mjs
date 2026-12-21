@@ -9,6 +9,7 @@ test('normalizes model tools to a narrow local action schema', () => {
   assert.equal(validateAction(normalized.action, { width: 800, height: 400 }).ok, true)
   assert.equal(normalizeModelAction({ action: 'shell', command: 'calc.exe' }).ok, false)
   assert.equal(normalizeModelAction({ action: 'click', x: 100, y: 100, command: 'delete' }).ok, false)
+  assert.equal(normalizeModelAction({ action: 'click', x: 100, y: 100, target: 'Save note' }).action.target, 'Save note')
 })
 
 test('mouse actions accept paired coordinates and reject legacy shortcuts', () => {

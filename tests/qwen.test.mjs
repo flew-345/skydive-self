@@ -100,6 +100,15 @@ test('allows the safe editing shortcuts after validation', async t => {
   await event('response.done', { response: { status: 'completed', output: [{ ...tool, arguments: '{"action":"key","key":"ctrl + c"}' }] } })
   assert.deepEqual(actions, [{ name: 'key', key: 'CTRL+C' }])
 })
+test('lets the local ground hook refine a labelled click before execution', async t => {
+  const { start, event, actions } = fixture(t, {
+    ground: async action => ({ ...action, x: 111, y: 222 }),
+  })
+  await start()
+  await event('response.done', { response: { status: 'completed', output: [{ ...tool, arguments: '{"action":"click","x":300,"y":550,"target":"Save note"}' }] } })
+  assert.equal(actions.length, 1)
+  assert.deepEqual([actions[0].x, actions[0].y, actions[0].target], [111, 222, 'Save note'])
+})
 test('deduplicates function events, returns tool result and captures again before continuing', async t => {
   const {start, event, actions, sent} = fixture(t)
   await start()

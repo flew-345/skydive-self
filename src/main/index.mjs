@@ -3,10 +3,11 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { createWindowsInputDriver } from '../native/windows-input.mjs'
 import { createLauncher } from './launcher.mjs'
+import { UiaBridge } from '../native/uia.mjs'
 import { QwenTurn } from '../provider-broker/qwen.mjs'
 import { capturePrimary, perform } from './desktop.mjs'
 
-let panel, overlay, driver, launchApp, keyPath, turn, controller, hideTimer
+let panel, overlay, driver, launchApp, grounder, keyPath, turn, controller, hideTimer
 let hasKey = false
 let expanded = false
 let quitting = false
@@ -80,6 +81,7 @@ function beginUtterance() {
   const connection = new QwenTurn(activeKey, {
     capture: () => capturePrimary(screen, desktopCapturer, driver),
     launch: (name, frame) => launchApp(name, controller.signal, frame),
+    ground: (action, frame) => grounder ? grounder.groundClick(action, frame, screen) : action,
     act: (action, frame) => perform(action, frame, { driver, screen, panel, overlay, signal: controller.signal,
       pointer: point => display({ point }) }),
     transcript: heard => display({ heard }),
@@ -133,6 +135,14 @@ function registerActions() {
       activeKey = key
       if (!driver) driver = createWindowsInputDriver(screen)
       if (!launchApp) launchApp = createLauncher(app)
+      if (!grounder) {
+        grounder = new UiaBridge({
+          scriptPath: app.isPackaged
+            ? path.join(process.resourcesPath, 'app.asar.unpacked', 'src', 'native', 'uia-helper.ps1')
+            : path.join(import.meta.dirname, '..', 'native', 'uia-helper.ps1'),
+        })
+        grounder.warm()
+      }
       globalShortcut.register('Escape', () => cancel())
       return true
     } catch {
@@ -219,6 +229,7 @@ else {
     clearTimeout(hideTimer)
     activeKey = ''
     endConnection()
+    grounder?.close()
     globalShortcut.unregisterAll()
   })
   app.whenReady().then(launch).catch(error => {

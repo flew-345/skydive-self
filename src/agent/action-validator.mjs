@@ -17,7 +17,7 @@ export function canonicalKey(value) {
 
 export function validateAction(action, { width, height, observationId, currentObservationId }) {
   if (!action || typeof action !== 'object' || typeof action.name !== 'string') return { ok: false, reason: 'Invalid action' }
-  const fields = { move: ['name', 'x', 'y'], click: ['name', 'x', 'y', 'button', 'count'], drag: ['name', 'x', 'y', 'toX', 'toY'], scroll: ['name', 'x', 'y', 'dx', 'dy'], type: ['name', 'text'], key: ['name', 'key'], wait: ['name', 'ms'], done: ['name', 'text'], ask: ['name', 'text'] }[action.name]
+  const fields = { move: ['name', 'x', 'y'], click: ['name', 'x', 'y', 'button', 'count', 'target'], drag: ['name', 'x', 'y', 'toX', 'toY'], scroll: ['name', 'x', 'y', 'dx', 'dy'], type: ['name', 'text'], key: ['name', 'key'], wait: ['name', 'ms'], done: ['name', 'text'], ask: ['name', 'text'] }[action.name]
   if (!Array.isArray(fields) || Object.keys(action).some((key) => !fields.includes(key))) return { ok: false, reason: 'Action contains unsupported fields' }
   if (observationId && observationId !== currentObservationId) return { ok: false, reason: 'Stale observation' }
   const point = (x, y) => Number.isFinite(x) && Number.isFinite(y) && x >= 0 && x <= 1000 && y >= 0 && y <= 1000 && width > 0 && height > 0
@@ -26,6 +26,7 @@ export function validateAction(action, { width, height, observationId, currentOb
     case 'click':
       if (!point(action.x, action.y)) return { ok: false, reason: 'Coordinates must be normalized within 0..1000' }
       if (action.name === 'click' && (!['left', 'right', undefined].includes(action.button) || ![undefined, 1, 2].includes(action.count))) return { ok: false, reason: 'Unsupported click options' }
+      if (action.name === 'click' && action.target !== undefined && (typeof action.target !== 'string' || action.target.length > 120)) return { ok: false, reason: 'Invalid click target label' }
       break
     case 'drag':
       if (!point(action.x, action.y) || !point(action.toX, action.toY)) return { ok: false, reason: 'Invalid drag coordinates' }
