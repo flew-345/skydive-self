@@ -4,6 +4,14 @@ const INTERACTIVE = new Set([
   'Button', 'Hyperlink', 'MenuItem', 'TabItem', 'ListItem', 'TreeItem', 'DataItem',
   'CheckBox', 'RadioButton', 'Edit', 'ComboBox', 'SplitButton', 'Slider', 'Spinner',
 ])
+// Text editors are deliberately excluded: moving a caret to the centre of a
+// large edit box would break click-to-place-caret behaviour. These are the
+// compact, clickable controls that are safe to centre-snap when the model
+// omitted a label or its label did not match UIA's accessible name.
+const SNAP_TYPES = new Set([
+  'Button', 'Hyperlink', 'MenuItem', 'TabItem', 'ListItem', 'TreeItem', 'DataItem',
+  'CheckBox', 'RadioButton', 'SplitButton', 'Slider', 'Spinner',
+])
 
 export function normalizeControlLabel(value) {
   return String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/gu, '').replace(/[\p{P}\p{S}]/gu, '')
@@ -17,9 +25,8 @@ function scoreName(name, target) {
   return 0
 }
 
-// Pick a unique, high-confidence accessible control near the model's point.
-// This only ever *corrects* a click when the model included a target label;
-// otherwise the caller keeps the original normalized coordinates.
+// Pick a unique, high-confidence accessible control matching the model's
+// optional target label.
 export function pickControl(nodes, targetLabel, point = { x: 0, y: 0 }) {
   const target = normalizeControlLabel(targetLabel)
   if (!target || !Array.isArray(nodes)) return null
@@ -42,6 +49,32 @@ export function pickControl(nodes, targetLabel, point = { x: 0, y: 0 }) {
         (candidate.score === best.score && candidate.interactive === best.interactive && candidate.distance < best.distance - 0.5) ||
         (candidate.score === best.score && candidate.interactive === best.interactive &&
           Math.abs(candidate.distance - best.distance) <= 0.5 && candidate.area < best.area)) {
+      best = candidate
+    }
+  }
+  return best ? best.node : null
+}
+
+// Fallback for small grounding errors: snap to the nearest compact,
+// interactive control within a small radius. `point` and `radius` are in
+// physical screen pixels. Returns null when nothing is close enough.
+export function pickNearestControl(nodes, point, radius = 40) {
+  if (!Array.isArray(nodes) || !point || !(radius > 0)) return null
+  let best = null
+  for (const node of nodes) {
+    if (!node || node.enabled === false || !SNAP_TYPES.has(String(node.type || ''))) continue
+    if (![node.x, node.y, node.w, node.h].every(Number.isFinite) || node.w <= 0 || node.h <= 0) continue
+    const right = node.x + node.w
+    const bottom = node.y + node.h
+    const dx = Math.max(node.x - point.x, 0, point.x - right)
+    const dy = Math.max(node.y - point.y, 0, point.y - bottom)
+    const distance = Math.hypot(dx, dy)
+    if (distance > radius) continue
+    const area = node.w * node.h
+    const candidate = { node, distance, area }
+    if (!best ||
+        candidate.distance < best.distance - 0.5 ||
+        (Math.abs(candidate.distance - best.distance) <= 0.5 && candidate.area < best.area)) {
       best = candidate
     }
   }
@@ -146,7 +179,7 @@ export class UiaBridge {
   }
 
   async groundClick(action, frame, screen) {
-    if (!action || action.name !== 'click' || typeof action.target !== 'string' || !action.target.trim()) return action
+    if (!action || action.name !== 'click') return action
     if (!frame?.bounds || !screen) return action
     const snapshot = await this.snapshot(frame.foreground)
     if (!snapshot?.nodes?.length) return action
@@ -156,7 +189,10 @@ export class UiaBridge {
         y: frame.bounds.y + Math.round((frame.bounds.height - 1) * action.y / 1000),
       }
       const physical = screen.dipToScreenPoint(dipPoint)
-      const control = pickControl(snapshot.nodes, action.target, physical)
+      let control = typeof action.target === 'string' && action.target.trim()
+        ? pickControl(snapshot.nodes, action.target, physical)
+        : null
+      if (!control) control = pickNearestControl(snapshot.nodes, physical, 32 * (frame.scaleFactor || 1))
       if (!control) return action
       const centerDip = screen.screenToDipPoint({
         x: Math.round(control.x + control.w / 2),

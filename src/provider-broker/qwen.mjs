@@ -5,6 +5,7 @@ import { ALLOWED_KEYS, validateAction } from '../agent/action-validator.mjs'
 
 const endpoint = 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.5-omni-plus-realtime'
 const MAX_CORRECTIONS = 3
+const MAX_STEPS = 60
 const VAD_DETECTION = { type: 'semantic_vad', threshold: 0.1, prefix_padding_ms: 500, silence_duration_ms: 900 }
 const coordinate = { type: 'number', minimum: 0, maximum: 1000 }
 const delta = { type: 'number', minimum: -1000, maximum: 1000 }
@@ -20,7 +21,7 @@ const session = {
     '每个操作后根据新截图核实效果。用户连续说话时联系上下文，但已完成的指令不要重复执行。听到取消、停止就停止。遇到无语音、背景噪声或不明确的话不要操作。',
     '图像覆盖主显示器，坐标归一化为左上 (0,0) 到右下 (1000,1000)。当前对话里已经提供最新屏幕截图，需要操作时直接调用工具，不要让用户再提供坐标或截图。x、y 必须是单个整数数字，不要用数组、字符串或带单位的值。点击控件中心。点击有文字标签的控件时，把控件上的原文填进 target（例如「保存」「搜索」），客户端会用本机无障碍树把落点对齐到该控件中心；没有文字的图标可以省略 target。输入文字前先点击输入框；需要清空已有内容时可用 CTRL+A 后 type。需要回车或退格时用 key。弹出菜单、启动应用或页面加载可能较慢时先用 wait 等待，不要立刻重复点击。滚动用位置和 dy，正值向下。',
     '仅做低风险操作。禁止执行命令、访问凭据或更改安全设置。涉及发送、删除、付费、授权等操作时，调用 ask 并停下让用户自行完成。',
-    '不要重复无效操作。完成时简短说明结果，不能完成时说明原因。'
+    '不要重复无效操作。只有确认用户本轮目标已经全部完成才调用 done；不要因为已经执行了几步就停下来，目标没完成就继续操作。动作后画面没有变化通常表示点击或输入没有生效，应检查落点、重试或换一种方式，不要直接当作完成。完成时简短说明结果，不能完成时说明原因。'
   ].join(''),
   tools: [{ type: 'function', function: {
     name: 'open_apps', description: '按名称依次启动 Windows 应用或常用目录，不依赖图标。支持文件资源管理器、默认浏览器、下载、桌面、文档、图片、音乐、视频和开始菜单应用。只提供名称，不提供命令、路径或网址。',
@@ -67,6 +68,10 @@ export class QwenTurn {
     this.sessionChange = null
     this.audioAppended = false
     this.pendingImage = null
+    this.goal = ''
+    this.goalDraft = ''
+    this.goalReminded = false
+    this.lastMutatingUnchanged = false
     this.socket = new Socket(endpoint, {
       headers: { Authorization: 'Bearer ' + key }, handshakeTimeout: 12000,
       perMessageDeflate: false, maxPayload: 2 * 1024 * 1024
@@ -141,13 +146,22 @@ export class QwenTurn {
     const event = JSON.parse(raw.toString())
     // Transcription is a parallel UI event. Never feed it back as model input.
     if (event.type.startsWith('conversation.item.input_audio_transcription.')) {
-      if (this.phase === 'ready' || this.steps || this.transcribed) return
+      if (this.phase === 'ready' || this.transcribed) return
       if (event.type.endsWith('.delta')) {
         const text = (event.text ?? '') + (event.stash ?? '')
-        if (text.trim()) { this.hooks.transcript?.(text); this.hooks.prepare?.(text) }
+        if (text.trim()) {
+          this.goalDraft = text
+          if (!this.steps) this.hooks.transcript?.(text)
+          this.hooks.prepare?.(text)
+        }
       } else if (event.type.endsWith('.completed')) {
         this.transcribed = true
-        if (event.transcript?.trim()) { this.hooks.transcript?.(event.transcript); this.hooks.prepare?.(event.transcript) }
+        const text = event.transcript?.trim()
+        if (text) {
+          this.goal = this.goalDraft = text
+          if (!this.steps) this.hooks.transcript?.(text)
+          this.hooks.prepare?.(text)
+        }
       }
       return
     }
@@ -211,8 +225,9 @@ export class QwenTurn {
     if (!this.calls.size) {
       if (this.remaining && !this.reminded) {
         this.reminded = true
+        const goal = (this.goal || this.goalDraft || '').slice(0, 300)
         this.send('conversation.item.create', { item: { type:'message', role:'user',
-          content:[{type:'input_text',text:'请核对上一条语音中未完成的后续操作，按最新截图继续。如果不能继续，请说明具体原因。'}] } })
+          content:[{type:'input_text',text:`请核对用户本轮目标${goal ? `「${goal}」` : '和上一条语音'}中未完成的后续操作，按最新截图继续。目标没完成不要停止；如果不能继续，请说明具体原因。`}] } })
         return this.retry()
       }
       return this.complete(this.text || '没有听清，请再说一次')
@@ -249,10 +264,16 @@ export class QwenTurn {
         this.output(call, {ok:false, reason:'启动后还有待完成步骤。请继续操作，无法继续时请说明原因。'})
         return this.retry()
       }
+      if (action.name === 'done' && this.lastMutatingUnchanged && !this.goalReminded) {
+        this.goalReminded = true
+        const goal = (this.goal || this.goalDraft || '').slice(0, 300)
+        this.output(call, { ok:false, reason:`上一步操作后画面没有变化，目标可能还没有完成。不要停止：请根据最新截图核对落点并重试或继续操作${goal ? `，直到完成用户目标「${goal}」` : ''}。只有确认目标已完成才调用 done。` })
+        return this.retry()
+      }
       this.output(call, { ok: true })
       return this.complete(action.text)
     }
-    if (++this.steps > 15) return this.end('操作步骤较多，已暂停')
+    if (++this.steps > MAX_STEPS) return this.end('操作步骤较多，已暂停')
     if (action.name === 'click' && action.target && typeof this.hooks.ground === 'function') {
       try {
         const grounded = await this.hooks.ground(action, this.frame)
@@ -288,7 +309,17 @@ export class QwenTurn {
     }
     if (!next || this.phase === 'closed') return
     this.unchanged = next.image === this.frame.image
-    this.output(call, { ok: true, screenChanged: !this.unchanged, step: this.steps })
+    const mutating = !['wait','move'].includes(action.name)
+    if (mutating) {
+      this.lastMutatingUnchanged = this.unchanged
+      if (!this.unchanged) this.goalReminded = false
+    } else if (!this.unchanged) {
+      // A wait can let a delayed closed/opened screen finally appear.
+      this.lastMutatingUnchanged = false
+    }
+    const outcome = { ok: true, screenChanged: !this.unchanged, step: this.steps }
+    if (this.lastMutatingUnchanged) outcome.hint = '画面没有变化。如果用户目标还未完成，不要调用 done；请核对落点并重试或换一种方式。'
+    this.output(call, outcome)
     await this.observe(next)
   }
   retry() {
@@ -332,7 +363,7 @@ export class QwenTurn {
       const results = []
       for (const name of launch.targets) {
         if (failed) break
-        if (++this.steps > 15) return this.end('操作步骤较多，已暂停')
+        if (++this.steps > MAX_STEPS) return this.end('操作步骤较多，已暂停')
         if (this.launched.has(name)) {
           results.push({ok:false, name, reason:'本轮已经请求过该应用，请查看最新画面，不要重复启动'})
           failed = true
@@ -360,6 +391,8 @@ export class QwenTurn {
     }
     this.lastAction = null
     this.unchanged = false
+    this.lastMutatingUnchanged = false
+    this.goalReminded = false
     await this.observe(this.frame)
   }
   output(call, result) {
@@ -385,6 +418,10 @@ export class QwenTurn {
     this.reminded = false
     this.corrections = 0
     this.transcribed = this.finished = false
+    this.goal = this.goalDraft = ''
+    this.goalReminded = false
+    this.unchanged = false
+    this.lastMutatingUnchanged = false
     this.pending = []
     this.pendingImage = null
     this.audioAppended = false

@@ -28,7 +28,7 @@ export async function capturePrimary(screen, capturer, driver) {
   const source = sources.find(src => src.display_id === String(id)) ??
     (sources.length === 1 && screen.getAllDisplays().length === 1 ? sources[0] : null)
   if (driver.foreground() !== foreground) throw Error('Focus changed')
-  return { id, bounds, foreground, image: encodeFrame(source?.thumbnail), time: Date.now() }
+  return { id, bounds, scaleFactor, foreground, image: encodeFrame(source?.thumbnail), time: Date.now() }
 }
 
 export async function perform(action, frame, { driver, screen, panel, overlay, pointer, signal }) {

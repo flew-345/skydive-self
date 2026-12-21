@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeControlLabel, pickControl, UiaBridge } from '../src/native/uia.mjs'
+import { normalizeControlLabel, pickControl, pickNearestControl, UiaBridge } from '../src/native/uia.mjs'
 
 test('normalizes accessible labels across case, width and punctuation', () => {
   assert.equal(normalizeControlLabel('  Save  note！'), 'savenote')
@@ -48,4 +48,12 @@ test('prefetch caches a snapshot for the same foreground window only', async () 
   await bridge.snapshot(43)
   assert.equal(calls, 2)
   bridge.close()
+})
+
+test('nearest-control fallback snaps a small miss to a compact button but ignores text editors', () => {
+  const button = { name: '关闭', type: 'Button', x: 100, y: 100, w: 30, h: 30, enabled: true }
+  const editor = { name: '正文', type: 'Edit', x: 0, y: 0, w: 600, h: 400, enabled: true }
+  assert.equal(pickNearestControl([editor, button], { x: 140, y: 115 }, 32), button)
+  assert.equal(pickNearestControl([editor], { x: 100, y: 100 }, 32), null)
+  assert.equal(pickNearestControl([button], { x: 200, y: 200 }, 32), null)
 })

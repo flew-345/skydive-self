@@ -159,3 +159,21 @@ test('late responses and errors cannot act after stop or leak provider messages'
   assert.equal(stops.length,1)
   assert.doesNotMatch(stops[0],/dummy/)
 })
+test('rejects done once when the last mutating action left the screen unchanged', async t => {
+  const same = { image: 'same-frame', bounds: { width: 1920, height: 1080 } }
+  const { start, event, actions, stops, sent } = fixture(t, { capture: async () => same })
+  await start()
+  await event('response.done', { response: { output: [tool] } })
+  assert.equal(actions.length, 1)
+  const click = sent.filter(e => e.type === 'conversation.item.create').at(-1)
+  const clickResult = JSON.parse(click.item.output)
+  assert.equal(clickResult.screenChanged, false)
+  assert.match(clickResult.hint, /不要调用 done/)
+  await event('input_audio_buffer.committed')
+  const done = { type: 'function_call', name: 'desktop_action', call_id: 'd1', arguments: '{"action":"done","text":"完成"}' }
+  await event('response.done', { response: { output: [done] } })
+  assert.equal(stops.length, 0)
+  assert.equal(sent.at(-1).type, 'response.create')
+  await event('response.done', { response: { output: [{ ...done, call_id: 'd2' }] } })
+  assert.deepEqual(stops, ['完成'])
+})
