@@ -89,8 +89,10 @@ test('a shortcut is refused and the model gets one chance to click instead', asy
   await start()
   await event('response.done',{response:{output:[{...tool,arguments:'{"action":"key","key":"CTRL+W"}'}]}})
   assert.equal(actions.length,0)
-  assert.equal(sent.at(-1).type,'response.create')
-  assert.equal(JSON.parse(sent.at(-2).item.output).ok,false)
+  assert.equal(sent.at(-1).type,'input_audio_buffer.commit')
+  assert.equal(sent.at(-2).image,'frame2')
+  assert.equal(JSON.parse(sent.at(-4).item.output).ok,false)
+  await event('input_audio_buffer.committed')
   await event('response.done',{response:{output:[{...tool,call_id:'a2'}]}})
   assert.equal(actions[0].name,'click')
 })
@@ -129,12 +131,14 @@ test('corrects malformed actions, then stops after repeated failures', async t =
     await event('response.done',{response})
     assert.equal(actions.length,0)
     assert.equal(stops.length,0)
-    assert.equal(sent.at(-1).type,'response.create')
+    assert.equal(sent.at(-1).type,'input_audio_buffer.commit')
+    assert.equal(sent.at(-2).image,'frame2')
   }
   {
     const {start,event,actions,stops}=fixture(t)
     await start()
     for (let i=0;i<4;i++) {
+      if(i)await event('input_audio_buffer.committed')
       await event('response.done',{response:{output:[{...tool,call_id:'a'+i,arguments:'{"action":"click","x":3000,"y":0}'}]}})
     }
     assert.equal(actions.length,0)
@@ -173,10 +177,55 @@ test('rejects repeated done when the last mutating action left the screen unchan
   const done = { type: 'function_call', name: 'desktop_action', call_id: 'd1', arguments: '{"action":"done","text":"完成"}' }
   await event('response.done', { response: { output: [done] } })
   assert.equal(stops.length, 0)
-  assert.equal(sent.at(-1).type, 'response.create')
+  assert.equal(sent.at(-1).type, 'input_audio_buffer.commit')
+  await event('input_audio_buffer.committed')
   await event('response.done', { response: { output: [{ ...done, call_id: 'd2' }] } })
   assert.equal(stops.length, 1)
   assert.match(stops[0], /无法确认/)
+})
+
+test('remote-only animation after a missed click is weak evidence and cannot become done', async t => {
+  let n=0
+  const make=()=>{
+    const id=++n, sample=Buffer.alloc(160*90*4)
+    if(id>=2) {
+      const value=id%2?180:255
+      for(let y=10;y<75;y++) for(let x=10;x<125;x++) sample[(y*160+x)*4]=value
+    }
+    return {id:1,foreground:1,bounds:{width:1001,height:1001},scaleFactor:1,
+      frame_id:id,time:Date.now(),image:'frame'+id,sample}
+  }
+  const {start,event,turn,actions,stops,sent}=fixture(t,{capture:async()=>make()})
+  const outputs=()=>sent.filter(e=>e.type==='conversation.item.create'&&e.item.type==='function_call_output')
+    .map(e=>JSON.parse(e.item.output))
+  await start()
+  await event('response.done',{response:{output:[{...tool,arguments:'{"action":"click","x":900,"y":900}'}]}})
+  assert.equal(actions.length,1)
+  assert.equal(outputs().at(-1).evidence,'scene')
+  assert.match(outputs().at(-1).hint,/目标区域以外/)
+  await event('input_audio_buffer.committed')
+  const done={...tool,call_id:'d1',arguments:'{"action":"done","text":"完成"}'}
+  await event('response.done',{response:{output:[done]}})
+  assert.equal(stops.length,0)
+  assert.equal(turn.phase,'committing')
+  await event('input_audio_buffer.committed')
+  await event('response.done',{response:{output:[{...done,call_id:'d2'}]}})
+  assert.equal(stops.length,1)
+  assert.match(stops[0],/目标区域以外/)
+  assert.equal(actions.length,1)
+})
+
+test('grounded candidate bounds reach both preflight guard and final recheck', async t => {
+  const region={x:450,y:520,width:120,height:60}, seen=[]
+  const {start,event,actions}=fixture(t,{
+    ground:async a=>({action:{...a,x:500,y:550},via:'label',region}),
+    beforeAction:(frame,action,options)=>seen.push(options.regions),
+    act:(action,frame,options)=>{actions.push(action);seen.push(options.regions)},
+  })
+  await start()
+  await event('response.done',{response:{output:[{...tool,arguments:'{"action":"click","x":500,"y":550,"target":"月亮"}'}]}})
+  assert.equal(actions.length,1)
+  assert.deepEqual(seen,[[region],[region]])
 })
 
 test('a failed launch or foreground race cannot dispatch typing or claim success', async t => {
@@ -197,7 +246,8 @@ test('a plain text success cannot bypass a rejected done, next turn starts clean
   await start()
   await event('conversation.item.input_audio_transcription.completed',{transcript:'打开记事本'})
   await event('response.done',{response:{output:[{...tool,arguments:'{"action":"done"}'}]}})
-  assert.equal(turn.phase,'reply')
+  assert.equal(turn.phase,'committing')
+  await event('input_audio_buffer.committed')
   await event('response.text.delta',{delta:'已完成'})
   await event('response.done',{response:{output:[]}})
   assert.equal(turn.phase,'ready')
@@ -271,4 +321,65 @@ test('a label-only click uses a unique UIA resolution once and never executes an
     assert.equal(actions.length,Number(resolved))
     if(resolved)assert.equal(actions[0].x,50)
   }
+})
+
+test('on first conflict a fresh full frame and same-frame crop precede the retry decision',async t=>{
+  const trace=[], seen=[]
+  const make=id=>({image:'jpg'+id,frame_id:id,time:Date.now(),bounds:{width:1200,height:800},width:1200,height:800,quality:86,bytes:120})
+  const {start,event,sent,actions}=fixture(t,{
+    trace:e=>trace.push(e),capture:async()=>make(1),
+    ground:(a,f,opts)=>opts.retry?{action:a,via:'point-label'}:{blocked:true,code:'LABEL_CONFLICT',reason:'conflict'},
+    inspect:async(name,args,before)=>{
+      seen.push([name,args.x,args.y,before.frame_id])
+      return {frame:{...make(2),zoom:{...make(2),image:'crop',region:{x:200,y:400,width:200,height:300}}}}
+    }
+  })
+  await start()
+  await event('response.done',{response:{output:[tool]}})
+  assert.equal(actions.length,0)
+  assert.deepEqual(seen,[['retry',300,550,1]])
+  assert.deepEqual(sent.filter(e=>e.type==='input_image_buffer.append').map(e=>e.image),['jpg1','jpg2','crop'])
+  assert.deepEqual(trace.filter(e=>e.type==='frame_sent').map(e=>e.frame_id),[1,2,2])
+  assert.ok(trace.filter(e=>e.type==='frame_sent').every(e=>e.sentAt>=e.capturedAt && e.ageMs>=0 && e.bytes && e.quality))
+  assert.ok(!JSON.stringify(trace).includes('jpg'))
+  assert.equal(sent.filter(e=>e.type==='response.create').length,1)
+  await event('input_audio_buffer.committed')
+  await event('response.done',{response:{output:[{...tool,call_id:'next',arguments:JSON.stringify({action:'click',target:'菜单',space:'zoom',x:500,y:500})}]}})
+  assert.equal(actions.length,1)
+  assert.deepEqual([actions[0].x,actions[0].y],[300,550])
+  assert.equal(trace.find(e=>e.type==='action').frame_id,2)
+})
+
+test('normal first action has one decision and no observation request',async t=>{
+  let inspected=0,checked=0
+  const {start,event,sent,actions}=fixture(t,{inspect:()=>inspected++,beforeAction:()=>checked++})
+  await start()
+  await event('response.done',{response:{output:[tool]}})
+  assert.equal(actions.length,1)
+  assert.equal(checked,1)
+  assert.equal(inspected,0)
+  assert.equal(sent.filter(e=>e.type==='response.create').length,1)
+})
+test('a stale target cannot cause dispatch or a retry from the same frame',async t=>{
+  const {start,event,actions,stops,sent}=fixture(t,{
+    capture:async()=>({image:'first',bounds:{width:1200,height:800},frame_id:1}),
+    beforeAction:()=>{throw Object.assign(Error(),{code:'STALE_FRAME'})},
+    inspect:async(name,args,f)=>({frame:f})
+  })
+  await start()
+  await event('response.done',{response:{output:[tool]}})
+  assert.equal(actions.length,0)
+  assert.equal(stops.length,1)
+  assert.equal(sent.filter(e=>e.type==='input_image_buffer.append').length,1)
+})
+test('interrupting an active tool prevents any late frame upload',async t=>{
+  let release
+  const {start,event,turn,sent}=fixture(t,{inspect:()=>new Promise(r=>{release=r})})
+  await start()
+  const pending=event('response.done',{response:{output:[{...tool,name:'observe_screen',arguments:'{}'}]}})
+  await tick()
+  turn.end()
+  release({frame:{image:'late'}})
+  await pending
+  assert.equal(sent.filter(e=>e.type==='input_image_buffer.append').length,1)
 })

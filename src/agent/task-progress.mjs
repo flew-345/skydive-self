@@ -22,13 +22,23 @@ function milestones(text) {
 
 // Count only an explicit list. Never execute a click from transcript data or
 // send the transcribed names as a tool result. A count alone cannot prove success.
-function orderedClickCount(text) {
+function orderedItems(text) {
   const match = /(?:依次|按顺序|分别)(?:点击|单击|点一下|点)([^。！？；]+)/.exec(text)
-  if (!match || question.test(text)) return 0
+  if (!match || question.test(text)) return []
   const parts = match[1].split(/[、，,]/).map(s=>s.trim())
   const stop = parts.findIndex(s=>/^(?:共[一二三四五六七八九十0-9]|全部|最后|接着|然后|点完|就|完成|再|不要|别|只|每)/.test(s))
   const items = stop < 0 ? parts : parts.slice(0,stop)
-  return items.length>=3 && items.length<=20 && items.every(s=>s.length>0 && s.length<=10) ? items.length : 0
+  return items.length>=3 && items.length<=60 && items.every(s=>s.length>0 && s.length<=10) ? items : []
+}
+
+// A transcription may veto a repeat, never generate a click. Only apply to
+// an explicit, distinct list and a preceding UIA match with a visible effect.
+export function repeatedOrderedClick(goal, trail, action) {
+  if (action.name !== 'click' || !action.target) return false
+  const items = orderedItems(goal)
+  if (!items.includes(action.target) || new Set(items).size !== items.length) return false
+  return trail.some(item => item.name === 'click' && item.target === action.target &&
+    item.effect === 'changed' && item.evidence !== 'scene' && ['label','unique-label'].includes(item.grounding))
 }
 
 function evidence(action) {
@@ -65,29 +75,35 @@ export class TaskProgress {
     }
   }
 
-  record(action, effect) {
+  record(action, effect, result={}) {
+    const scope=typeof result==='string'?result:result?.scope
     const passive = ['move','wait'].includes(action.name)
     this.idle = passive && effect === 'unchanged' ? this.idle + 1 : 0
     if (passive && this.last) {
-      if (action.name === 'wait' && effect === 'changed') {
+      if (action.name === 'wait' && effect === 'changed' && !(scope === 'scene' && this.last.name === 'click')) {
         this.last.effect = effect
+        this.last.scope = scope ?? this.last.scope
+        this.last.weak = false
         this.stalled = 0
+      } else if (action.name === 'wait') {
+        this.stalled++
       }
       return
     }
     if (action.name === 'wait') return
     const {name, key} = action
     if (name === 'click') this.clicks++
-    this.last = {name, effect, invisible: name === 'move' || key === 'CTRL+C'}
+    const weak = name === 'click' && effect === 'changed' && scope === 'scene'
+    this.last = {name, effect, scope:scope ?? 'none', invisible: name === 'move' || key === 'CTRL+C', weak}
     if (!passive) this.rejected = false
     for (const options of evidence(action)) {
       this.history.push(options)
       if ((!passive && this.pending[0] === '后续操作') || options.includes(this.pending[0])) this.pending.shift()
     }
-    if (effect === 'changed' || this.last.invisible) {
+    if ((effect === 'changed' && !weak) || this.last.invisible) {
       this.stalled = 0
       this.warned = false
-    } else if (effect === 'unchanged') this.stalled++
+    } else if (effect === 'unchanged' || weak) this.stalled++
   }
 
   remaining(goal) {
@@ -103,14 +119,16 @@ export class TaskProgress {
   issue(goal) {
     if (this.rejected) return '上次操作未执行，请检查参数或目标。'
     if (!this.last) return requestsAction(goal) ? '本轮尚未执行操作。' : ''
-    const expected = orderedClickCount(goal)
+    const expected = orderedItems(goal).length
     if (this.clicks < expected) return '顺序点击仅执行了 '+this.clicks+'/'+expected+' 次，请核对遗漏项。'
     const rest = this.remaining(goal)
     if (rest.length) return '尚未确认后续步骤：' + rest.slice(0,6).join('、') + '。'
     if (this.last.invisible) return ''
     if (this.last.effect === 'unchanged') return '尚未观察到预期变化。'
-    if (this.last.effect === 'unknown' && this.last.name === 'click' && /打开|进入|关闭|切换/.test(goal))
-      return '尚未确认目标页面发生变化。'
+    if (this.last.effect === 'unknown' && this.last.name === 'click' && requestsAction(goal))
+      return '尚未确认点击后的画面变化。'
+    if (this.last.weak)
+      return '只观察到目标区域以外的变化，尚未确认点击命中目标。'
     return ''
   }
 }

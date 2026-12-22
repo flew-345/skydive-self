@@ -1,19 +1,23 @@
-import { app, BrowserWindow, desktopCapturer, globalShortcut, ipcMain, powerMonitor, safeStorage, screen, session } from 'electron'
+import { app, BrowserWindow, nativeImage, desktopCapturer, globalShortcut, ipcMain, powerMonitor, safeStorage, screen, session } from 'electron'
 import path from 'node:path'
 import fs from 'node:fs'
 import { createWindowsInputDriver } from '../native/windows-input.mjs'
 import { createLauncher } from './launcher.mjs'
 import { UiaBridge } from '../native/uia.mjs'
 import { QwenTurn } from '../provider-broker/qwen.mjs'
-import { capturePrimary, perform } from './desktop.mjs'
+import { FrameSource } from '../native/frame-source.mjs'
+import { makeFrame, VisualObserver, coords, covers } from './vision.mjs'
+import { observationHooks } from './observation-tools.mjs'
+import { perform } from './desktop.mjs'
 import { TaskLedger } from '../agent/task-ledger.mjs'
 import { TaskTelemetry } from '../agent/task-telemetry.mjs'
 
 let panel, overlay, checklist, driver, launchApp, grounder, keyPath, turn, controller, hideTimer
 let taskLedger, telemetry
 let checklistPositioned = false
-let latestFrame = null
-let frameStreamId = 0
+let overlayLayer, debugWindow
+let previews=[]
+const diagnostic=process.env.SKYDIVE_VISION_DEBUG==='1'
 let lastPrepareAt = 0
 let hasKey = false
 let expanded = false
@@ -35,7 +39,7 @@ function showChecklist(snapshot) {
   send(checklist, 'checklist', snapshot)
   const area = screen.getPrimaryDisplay().workArea
   const width = 360
-  const height = Math.min(430, 82 + snapshot.steps.length * 36 + (snapshot.detail ? 24 : 0))
+  const height = Math.min(430, 102 + Math.min(snapshot.steps.length, 8) * 36 + (snapshot.detail ? 24 : 0))
   if (!checklistPositioned) {
     checklist.setBounds({ x: area.x + area.width - width - 14, y: area.y + 14, width, height })
     checklistPositioned = true
@@ -85,40 +89,65 @@ function layout(open, reset = false) {
 function display(data, ms = 0) {
   if (!alive(overlay) || quitting) return
   clearTimeout(hideTimer)
-  if (!data) { overlay.hide(); return }
+  if (!data) { overlayLayer=null; overlay.hide(); return }
+  const b=overlay.getBounds()
+  overlayLayer=data.point
+    ? {kind:'cursor',x:b.x+data.point.x-5,y:b.y+data.point.y-5,width:38,height:41}
+    : {kind:'subtitle',x:b.x+b.width/2-300,y:b.y+b.height*.72,width:600,height:b.height*.2}
   if (!overlay.isVisible()) overlay.showInactive()
   send(overlay, 'display', data)
   if (ms) hideTimer = setTimeout(() => display(null), ms)
 }
-async function captureScreen() {
-  if (!driver) throw Error('没有可用的桌面驱动')
-  const frame = await capturePrimary(screen, desktopCapturer, driver)
-  if (activeKey && (!latestFrame || frame.time >= latestFrame.time)) latestFrame = frame
-  return frame
+function visibleLayers(){
+  const layers=[]
+  for(const [kind,win] of [['panel',panel],['checklist',checklist]])
+    if(alive(win)&&win.isVisible())layers.push({kind,...win.getBounds()})
+  if(!protectContent && overlayLayer && overlay.isVisible())layers.push(overlayLayer)
+  return layers
 }
-function stopFrameStream() {
-  ++frameStreamId
+
+function clearPreview(){
+  previews=[]
+  if(alive(debugWindow))debugWindow.destroy()
 }
-function startFrameStream(connection) {
-  const id = ++frameStreamId
-  // A frame from the previous action is usually still current; send it
-  // immediately so even a very short utterance has visual context.
-  if (latestFrame && Date.now() - latestFrame.time < 2500 &&
-      driver?.foreground?.() === latestFrame.foreground) {
-    connection.image(latestFrame)
-  }
-  const loop = async () => {
-    while (id === frameStreamId && turn === connection && connection.phase !== 'closed') {
-      const started = performance.now()
-      let frame = null
-      try { frame = await captureScreen() } catch {}
-      if (id !== frameStreamId || turn !== connection || connection.phase === 'closed') return
-      if (frame) connection.image(frame)
-      const wait = Math.max(0, 1000 - (performance.now() - started))
-      if (wait) await new Promise(resolve => setTimeout(resolve, wait))
+function viewPreview(){
+  if(!diagnostic || controller || !previews.length || quitting)return
+  if(alive(debugWindow)){debugWindow.focus();return}
+  const win=debugWindow=new BrowserWindow({width:1040,height:730,title:'Skydive · 最近发送的画面',
+    webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,devTools:false,partition:'sky-preview'}})
+  win.setContentProtection(true)
+  win.setMenu(null)
+  win.webContents.setWindowOpenHandler(()=>({action:'deny'}))
+  win.webContents.on('will-navigate',e=>e.preventDefault())
+  const html='<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'"><style>body{background:#101725;color:white;font:15px system-ui}img{width:100%}</style><main></main>'
+  win.loadURL('data:text/html;charset=utf-8,'+encodeURIComponent(html)).then(()=>{
+    if(!alive(win)||controller)return
+    const data=previews.map(({image,meta:m})=>[image,'#'+m.frame_id+' · '+m.kind+' · '+m.width+'×'+m.height+' · JPEG '+m.quality+' · '+m.bytes+' B · '+m.ageMs+' ms'])
+    return win.webContents.executeJavaScript('for(const [src,label] of '+JSON.stringify(data)+'){const m=document.querySelector("main");m.append(label);const i=document.createElement("img");i.src="data:image/jpeg;base64,"+src;m.append(i)}')
+  }).catch(()=>{})
+}
+
+function makeObserver(signal,trace) {
+  const source=new FrameSource(nativeImage,async size=>{
+    const id=screen.getPrimaryDisplay().id
+    const sources=await desktopCapturer.getSources({types:['screen'],thumbnailSize:size})
+    const target=sources.find(s=>s.display_id===String(id)) ??
+      (sources.length===1&&screen.getAllDisplays().length===1?sources[0]:null)
+    if(!target?.thumbnail)throw Error('No primary frame')
+    return target.thumbnail
+  })
+  signal.addEventListener('abort',()=>source.close(),{once:true})
+  return new VisualObserver({signal,trace,onSpeech:f=>turn?.image(f),read:async()=>{
+    for(let attempt=0;attempt<2;attempt++){
+      const {id,bounds,scaleFactor}=screen.getPrimaryDisplay()
+      const foreground=driver.foreground()
+      const layers=visibleLayers()
+      const {raw,backend}=await source.read({width:Math.round(bounds.width*scaleFactor),height:Math.round(bounds.height*scaleFactor)})
+      signal.throwIfAborted()
+      if(driver.foreground()===foreground)return makeFrame(raw,{id,bounds,scaleFactor,foreground,layers,backend})
     }
-  }
-  loop().catch(() => {})
+    throw Error('Focus changed')
+  }})
 }
 function prepareFromTranscript(text) {
   if (!grounder || !driver || !text) return
@@ -133,7 +162,6 @@ function prepareFromTranscript(text) {
 // The microphone belongs to the conversation, not to a single utterance.
 let activeKey = ''
 function endConnection(code = 'USER_STOP') {
-  stopFrameStream()
   controller?.abort()
   controller = null
   const old = turn
@@ -146,7 +174,7 @@ function showResult(message) {
 function cancel(message = '已停止') {
   const active = Boolean(activeKey)
   activeKey = ''
-  latestFrame = null
+  clearPreview()
   endConnection('USER_CANCEL')
   taskLedger?.reset()
   if (globalShortcut.isRegistered('Escape')) globalShortcut.unregister('Escape')
@@ -167,39 +195,57 @@ function beginUtterance() {
   } else if (!keepTask) {
     taskLedger?.reset()
   }
+  clearPreview()
   controller = new AbortController()
+  const {signal}=controller
   lastPrepareAt = 0
-  if (turn) { turn.resume(); startFrameStream(turn); return }
   const modelConfig = qwenConfig()
-  telemetry?.record({ type: 'turn_start', model: modelConfig.model, inherited })
-  const connection = new QwenTurn(activeKey, {
-    capture: captureScreen,
-    launch: (name, frame) => launchApp(name, controller.signal, frame),
-    ground: (action, frame) => grounder ? grounder.groundClick(action, frame, screen) : action,
-    windows: () => grounder ? grounder.windows() : null,
-    act: (action, frame, context) => perform(action, frame, { driver, screen, panel, overlay, signal: controller.signal,
+  const trace = telemetry.beginTurn(turn?.model??modelConfig.model, inherited)
+  const observer=makeObserver(signal,trace)
+  const hooks={
+    ...observationHooks(observer,grounder,screen,trace,()=>display(null)),
+    preview:(image,meta)=>{
+      if(!diagnostic || signal.aborted)return
+      if(meta.kind!=='zoom')previews=[]
+      previews.push({image,meta})
+    },
+    launch: (name, frame) => launchApp(name, signal, frame),
+    ground: async (action, frame, opts) => {
+      const evidence={}
+      const result=await grounder.groundClick(action,frame,screen,{...opts,inspect:true,
+        report:data=>Object.assign(evidence,data)})
+      trace({type:'ground',frame_id:frame.frame_id,raw:coords(action),corrected:coords(result?.action),covered:covers(frame,result?.action??action),
+        matched:['label','unique-label','plan-label','inside-editor','point-label','nearby'].includes(result?.via),via:result?.via,blocked:!!result?.blocked,code:result?.code,...evidence})
+      return result
+    },
+    windows: () => grounder.windows(),
+    act: async (action, frame, context) => {
+      const result=await perform(action, frame, { driver, screen, panel, overlay, signal,
       focusAnchor: context?.focusAnchor,
-      verifyFocus: (a, f, anchor, signal) => grounder ? grounder.verifyFocus(a, f, anchor, screen, signal) : { ok: true, verified: false },
-      pointer: point => display({ point }) }),
+      recheck:()=>observer.guard(frame,action,{force:true,regions:context?.regions}),
+      verifyFocus: (a, f, anchor, signal) => grounder.verifyFocus(a, f, anchor, screen, signal),
+      pointer: point => display({ point }) })
+      if(!signal.aborted && overlayLayer?.kind==='cursor')hideTimer=setTimeout(()=>display(null),155)
+      return result
+    },
     transcript: heard => display({ heard }),
     prepare: prepareFromTranscript,
     caption: text => display({ text }),
-    trace: event => telemetry?.record(event),
+    trace,
     committed: () => {
-      stopFrameStream()
+      observer.set('thinking')
       display(null)
       send(panel, 'processing')
     },
     complete: message => {
       if (connection !== turn) return
-      stopFrameStream()
+      controller?.abort()
       controller = null
       send(panel, 'listening')
       showResult(message)
     },
     stop: (message, wasReady) => {
       if (connection !== turn) return
-      stopFrameStream()
       controller?.abort()
       controller = turn = null
       if (!wasReady) {
@@ -207,9 +253,14 @@ function beginUtterance() {
         showResult(message)
       }
     }
-  }, undefined, { ...modelConfig, ledger: taskLedger, inherited })
-  turn = connection
-  startFrameStream(connection)
+  }
+  const connection=turn??new QwenTurn(activeKey,hooks,undefined,{...modelConfig,ledger:taskLedger,inherited})
+  if(turn){
+    turn.hooks=hooks
+    turn.resume()
+  }
+  turn=connection
+  observer.start()
 }
 
 function registerActions() {
@@ -250,8 +301,8 @@ function registerActions() {
         })
         grounder.warm()
       }
-      latestFrame = null
-      captureScreen().catch(() => {})
+      clearPreview()
+
       globalShortcut.register('Escape', () => cancel())
       return true
     } catch {
@@ -271,7 +322,6 @@ function registerActions() {
   })
   ipcMain.on('finish', event => {
     if (!trusted(event) || !activeKey) return
-    stopFrameStream()
     if (turn) turn.finish()
     else send(panel, 'listening')
   })
@@ -319,7 +369,7 @@ function makeChecklistWindow() {
 
 async function launch() {
   keyPath = path.join(app.getPath('userData'), 'qwen.key')
-  telemetry = new TaskTelemetry(path.join(app.getPath('userData'), 'trace.jsonl'))
+  telemetry = new TaskTelemetry(path.join(app.getPath('userData'), 'trace.jsonl'), { version: app.getVersion() })
   taskLedger = new TaskLedger({ onChange: showChecklist })
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     callback(Boolean(activeKey && alive(panel) && wc === panel.webContents && permission === 'media'
@@ -332,6 +382,7 @@ async function launch() {
   overlay.setBounds(screen.getPrimaryDisplay().bounds)
   overlay.setIgnoreMouseEvents(true)
   registerActions()
+  if(diagnostic)globalShortcut.register('Control+Shift+F8',viewPreview)
   for (const event of ['lock-screen', 'suspend']) powerMonitor.on(event, () => { if (activeKey) cancel() })
   await Promise.all([panel.loadFile(path.join(import.meta.dirname, '../ui/index.html')),
     overlay.loadFile(path.join(import.meta.dirname, '../overlay/index.html')),

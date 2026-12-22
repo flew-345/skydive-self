@@ -1,7 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { TaskProgress, requestsAction } from '../src/agent/task-progress.mjs'
+import { TaskProgress, requestsAction, repeatedOrderedClick } from '../src/agent/task-progress.mjs'
 import { screenEffect } from '../src/agent/screen-effect.mjs'
+
+test('only explicitly unique named clicks with a grounded result veto repeats',()=>{
+  const goal='依次点击甲、乙、丙。'
+  const action={name:'click',target:'乙'}
+  const prior={...action,grounding:'label',effect:'changed'}
+  assert.ok(repeatedOrderedClick(goal,[prior],action))
+  assert.ok(!repeatedOrderedClick(goal,[{...prior,effect:'unchanged'}],action))
+  assert.ok(!repeatedOrderedClick(goal,[{...prior,grounding:'coordinates'}],action))
+  assert.ok(!repeatedOrderedClick('依次点击甲、乙、乙。',[prior],action))
+  assert.ok(!repeatedOrderedClick('点击两次乙',[prior],action))
+})
 
 test('transcription can veto early success without turning a question into an action',()=>{
   assert.equal(requestsAction('请帮我打开记事本'),true)
@@ -63,4 +74,32 @@ test('ordered clicks reject early completion without exposing item names or conv
   task.record({name:'click'},'changed')
   assert.equal(task.issue(goal),'')
   assert.equal(new TaskProgress().issue('怎么依次点击甲、乙、丙？'),'')
+})
+
+test('a missed click with only remote animation is weak evidence and wait cannot upgrade it',()=>{
+  const task=new TaskProgress(), goal='点击月亮按钮'
+  task.record({name:'click'},'changed',{scope:'scene'})
+  assert.equal(task.last.weak,true)
+  assert.match(task.issue(goal),/目标区域以外/)
+  task.record({name:'wait'},'changed',{scope:'scene'})
+  assert.match(task.issue(goal),/目标区域以外/)
+  task.record({name:'wait'},'changed',{scope:'target'})
+  assert.equal(task.issue(goal),'')
+  const unknown=new TaskProgress()
+  unknown.record({name:'click'},'unknown',{scope:'unknown'})
+  assert.match(unknown.issue(goal),/尚未确认点击/)
+  assert.equal(unknown.issue(''),'')
+})
+
+test('unrelated animation over the virtual cursor cannot make a click look effective',()=>{
+  const bounds={x:0,y:0,width:1001,height:1001}
+  const before={image:'a',sample:Buffer.alloc(160*90*4),foreground:1,bounds}
+  const after={...before,image:'b',sample:Buffer.from(before.sample),layers:[{kind:'cursor',x:500,y:500,width:60,height:60}]}
+  const paint=(buffer,layer)=>{
+    const left=Math.floor(layer.x*159/1000), right=Math.floor((layer.x+layer.width)*159/1000)+1
+    const top=Math.floor(layer.y*89/1000), bottom=Math.floor((layer.y+layer.height)*89/1000)+1
+    for(let y=top;y<bottom;y++) for(let x=left;x<right;x++) buffer[(y*160+x)*4]=255
+  }
+  paint(after.sample,after.layers[0])
+  assert.equal(screenEffect(before,after,{name:'click',x:500,y:500}),'unchanged')
 })

@@ -10,6 +10,13 @@ import assert from 'node:assert/strict'
 
 const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'sky-check-'))
 app.setPath('userData', temp)
+process.env.SKYDIVE_CAPTURE='electron'
+let preview
+const register=globalShortcut.register.bind(globalShortcut)
+globalShortcut.register=(key,callback)=>{
+  if(key==='Control+Shift+F8'){preview=callback;return true}
+  return register(key,callback)
+}
 app.commandLine.appendSwitch('use-fake-device-for-media-stream')
 const sample=Buffer.alloc(44+32000*6)
 sample.write('RIFF')
@@ -74,6 +81,9 @@ try {
   checklist.webContents.send('checklist', { hasPlan:true, goal:'关闭后台应用', revision:2, status:'in_progress',
     steps:[{text:'找到入口',status:'done'},{text:'关闭',status:'active'},{text:'确认',status:'pending'}], active:1, detail:'' })
   await until(()=>checklist.webContents.executeJavaScript("document.querySelector('#goal').textContent==='关闭后台应用' && document.querySelectorAll('#steps li').length===3"),'checklist render')
+  checklist.webContents.send('checklist', { hasPlan:true, goal:'长任务', revision:3, status:'in_progress',
+    steps:Array.from({length:16},(_,i)=>({text:'步骤'+i,status:i<12?'done':i===12?'active':'pending'})),active:12,detail:'' })
+  await until(()=>checklist.webContents.executeJavaScript("document.querySelectorAll('#steps li').length===8 && document.querySelector('#steps [data-status=active] .text')?.textContent==='步骤12' && document.querySelector('#revision').textContent.includes('/ 16')"),'checklist window follows progress')
   const js=source=>panel.webContents.executeJavaScript(source,true)
   const text=()=>overlay.webContents.executeJavaScript("document.querySelector('#caption').textContent")
   const shot=async name=>{
@@ -96,9 +106,20 @@ try {
   await until(async()=>await text()==='已收到语音。','captions')
   assert(globalShortcut.isRegistered('Escape'))
   assert.equal(await js('document.querySelector("#bar").dataset.mode'),'listening')
+  assert.equal(typeof preview==='function',process.env.SKYDIVE_VISION_DEBUG==='1')
+  let viewer
+  if(preview){
+    preview()
+    await until(async()=>{
+      viewer=BrowserWindow.getAllWindows().find(w=>![panel,overlay,checklist].includes(w))
+      return viewer?.webContents.executeJavaScript('document.images[0]?.naturalWidth===100')
+    },'preview')
+    console.log('In-memory preview OK')
+  }
   await js('document.querySelector("#mic").click()')
   await until(async()=>await text()==='已停止','cancel')
   assert(!globalShortcut.isRegistered('Escape'))
+  if(viewer)assert(viewer.isDestroyed())
   const encrypted=fs.readFileSync(path.join(temp,'qwen.key'))
   await js('document.querySelector("#key").click()')
   await until(()=>js('!document.querySelector("#setup").hidden'),'key settings')

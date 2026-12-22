@@ -1,6 +1,9 @@
 // The visible task checklist. The realtime model proposes and revises it;
 // the runtime keeps only the versioned state and never infers steps from speech.
-const MAX_STEPS = 8
+// The overlay shows a moving slice. Step IDs are stable zero-based positions
+// within one task, even when two steps have identical labels.
+export const MAX_PLAN_STEPS = 60
+const canonical = text => text.normalize('NFKC').trim().replace(/^启动(?=.)/u, '打开')
 
 function clean(value, max) {
   return typeof value === 'string' ? value.trim().slice(0, max) : ''
@@ -34,8 +37,9 @@ export function normalizePlan(plan) {
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return null
   const goal = clean(plan.goal ?? plan.objective ?? plan.task, 160)
   if (!goal || !Array.isArray(plan.steps)) return null
-  const steps = plan.steps.map(s => clean(stepText(s), 80)).filter(Boolean).slice(0, MAX_STEPS)
-  if (!steps.length) return null
+  const steps = plan.steps.map(s => clean(stepText(s), 80))
+  if (!steps.length || steps.length > MAX_PLAN_STEPS || steps.some(s => !s)) return null
+  const ids = plan.steps.map(s => Number.isInteger(s?.id) ? s.id : null)
   const done = new Set()
   if (Array.isArray(plan.done ?? plan.completed)) {
     for (const i of plan.done ?? plan.completed) {
@@ -64,7 +68,7 @@ export function normalizePlan(plan) {
     const next = steps.findIndex((_, i) => !done.has(i))
     active = next >= 0 ? next : null
   }
-  return { goal, steps, done, active }
+  return { goal, steps, ids, done, active }
 }
 
 export class TaskLedger {
@@ -87,10 +91,16 @@ export class TaskLedger {
     return this.hasPlan() && this.steps.every(step => step.status === 'done')
   }
 
+  context() {
+    if (!this.hasPlan()) return undefined
+    const { goal, steps, active, revision } = this.snapshot()
+    return { goal, steps, active, revision }
+  }
+
   snapshot() {
     return {
       goal: this.goal,
-      steps: this.steps.map(step => ({ text: step.text, status: step.status })),
+      steps: this.steps.map(step => ({ id: step.id, text: step.text, status: step.status })),
       active: this.active,
       revision: this.revision,
       status: this.status,
@@ -117,35 +127,54 @@ export class TaskLedger {
   }
 
   updatePlan(plan, { allowReplace = false } = {}) {
-    const next = normalizePlan(plan)
-    if (!next) return { ok: false, reason: '计划需要 goal 和 1 到 8 个 steps。' }
-    const merge = this.hasPlan() && !allowReplace && !this.isComplete()
-    if (merge) {
-      const old = this.steps.map(step => ({ ...step }))
-      const byText = new Map(old.map((step, i) => [step.text, i]))
-      for (const [i, text] of next.steps.entries()) {
-        if (byText.has(text) && next.done.has(i)) old[byText.get(text)].status = 'done'
-      }
-      for (const [i, text] of next.steps.entries()) {
-        if (!byText.has(text)) old.push({ text, status: next.done.has(i) ? 'done' : 'pending' })
-      }
-      const previousActive = this.steps.find(step => step.status === 'active')?.text
-      const incomingActive = next.active === null ? '' : next.steps[next.active]
-      let activeText = previousActive && old.find(step => step.text === previousActive && step.status !== 'done') ? previousActive : ''
-      if (!activeText && incomingActive && old.find(step => step.text === incomingActive && step.status !== 'done')) activeText = incomingActive
-      const steps = old.slice(0, MAX_STEPS).map(step => ({ ...step, status: step.status === 'done' ? 'done' : 'pending' }))
-      const active = activeText ? steps.findIndex(step => step.text === activeText) : steps.findIndex(step => step.status !== 'done')
-      if (active >= 0) steps[active].status = 'active'
-      this.steps = steps
-      this.active = active >= 0 ? active : null
-    } else {
-      this.goal = next.goal
-      this.steps = next.steps.map((text, i) => ({
-        text,
-        status: next.done.has(i) ? 'done' : i === next.active ? 'active' : 'pending',
-      }))
-      this.active = next.active
+    if (typeof plan === 'string') {
+      try { plan = JSON.parse(plan) } catch { return { ok: false, reason: 'invalid_json' } }
     }
+    const merge = this.hasPlan() && !allowReplace && this.status !== 'done'
+    // Compact updates refer to the saved IDs. Never apply them to a new goal.
+    if (merge && plan && typeof plan === 'object' && !Array.isArray(plan) && !('steps' in plan) &&
+        Array.isArray(plan.done) && (!plan.goal || plan.goal === this.goal)) {
+      const valid = i => Number.isInteger(i) && i >= 0 && i < this.steps.length
+      if (!plan.done.every(valid) || (plan.active != null && !valid(plan.active)))
+        return { ok: false, reason: 'invalid_step_id' }
+      plan = { ...plan, goal: this.goal, steps: this.steps }
+    }
+    if (Array.isArray(plan?.steps) && plan.steps.length > MAX_PLAN_STEPS)
+      return { ok: false, reason: 'plan_capacity' }
+    const next = normalizePlan(plan)
+    if (!next) return { ok: false, reason: 'invalid_steps' }
+    const steps = merge ? this.steps.map(step => ({ ...step })) : []
+    const used = new Set()
+    let active = null
+    for (const [i, text] of next.steps.entries()) {
+      const id = next.ids[i]
+      let step
+      if (merge && id !== null) {
+        if (!this.steps[id] || used.has(id)) return { ok: false, reason: 'invalid_step_id' }
+        step = steps[id]
+        step.text = text
+      } else if (merge) {
+        step = steps.find(s => !used.has(s.id) && canonical(s.text) === canonical(text))
+      }
+      if (!step) {
+        if (steps.length >= MAX_PLAN_STEPS) return { ok: false, reason: 'plan_capacity' }
+        step = { id: steps.length, text, status: 'pending' }
+        steps.push(step)
+      }
+      used.add(step.id)
+      if (next.done.has(i)) step.status = 'done'
+      if (next.active === i && step.status !== 'done') active = step.id
+    }
+    if (!merge) this.goal = next.goal
+    const previous = merge && steps.find(step => step.status === 'active')
+    active ??= previous?.id ?? steps.find(step => step.status !== 'done')?.id ?? null
+    // A one-step addendum does not interrupt the current item.
+    if (previous && !used.has(previous.id)) active = previous.id
+    for (const step of steps) {
+      if (step.status !== 'done') step.status = step.id === active ? 'active' : 'pending'
+    }
+    this.steps = steps
+    this.active = active
     this.revision++
     this.status = 'in_progress'
     this.detail = ''

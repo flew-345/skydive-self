@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 $WarningPreference = 'SilentlyContinue'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName WindowsBase
 
 $utf8 = New-Object System.Text.UTF8Encoding($false)
 [Console]::InputEncoding = $utf8
@@ -59,6 +60,30 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       Send-Response ([pscustomobject]@{ id = $id; ok = $true; found = $true; control = $control })
       continue
     }
+    if ($request.cmd -eq 'point') {
+      $pt = [System.Windows.Point]::new([double]$request.x,[double]$request.y)
+      $element = [System.Windows.Automation.AutomationElement]::FromPoint($pt)
+      $found = $null
+      for ($depth=0; $depth -lt 6 -and $element; $depth++) {
+        $c = $element.Current
+        $kind = $c.ControlType.ProgrammaticName -replace '^ControlType\.', ''
+        $r = $c.BoundingRectangle
+        if (!$r.IsEmpty -and !$c.IsOffscreen) {
+          $clickable = $kind -match '^(Button|Hyperlink|MenuItem|TabItem|ListItem|TreeItem|CheckBox|RadioButton|Edit|ComboBox|SplitButton|Slider|Spinner)$'
+          if (!$found -or $clickable) {
+            $found = [pscustomobject]@{
+              type=$kind; enabled=[bool]$c.IsEnabled; password=[bool]$c.IsPassword
+              name=if (!$c.IsPassword -and $kind -notin @('Edit','Document','ComboBox','Pane','Window')) { [string]$c.Name } else { '' }
+              x=[int]$r.X; y=[int]$r.Y; w=[int]$r.Width; h=[int]$r.Height
+            }
+          }
+          if ($clickable) { break }
+        }
+        $element=$walker.GetParent($element)
+      }
+      Send-Response ([pscustomobject]@{id=$id;ok=$true;control=$found})
+      continue
+    }
     if ($request.cmd -eq 'windows') {
       $list = @()
       foreach ($process in Get-Process) {
@@ -107,6 +132,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         if (($name -or $current.ControlType -eq [System.Windows.Automation.ControlType]::Button) -and -not $current.IsOffscreen -and -not $rect.IsEmpty -and $finite -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
           $nodes.Add([pscustomobject]@{
             name = $name
+            password = [bool]$current.IsPassword
             type = ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
             automationId = [string]$current.AutomationId
             x = [int][Math]::Round($rect.X)

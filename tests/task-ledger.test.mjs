@@ -2,6 +2,42 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { TaskLedger, normalizePlan } from '../src/agent/task-ledger.mjs'
 
+test('a ninth step added with a partial plan cannot disappear behind the display limit', () => {
+  const ledger = new TaskLedger()
+  const steps = Array.from({length:8}, (_,i) => '步骤' + i)
+  ledger.updatePlan({goal:'安排',steps,done:[0,1,2,3,4,5,6]})
+  ledger.updatePlan({goal:'安排并复核',steps:['步骤7','复核'],done:[0]})
+  assert.equal(ledger.isComplete(),false)
+  assert.equal(ledger.active,8)
+  assert.equal(ledger.context().steps[8].text,'复核')
+  assert.equal(ledger.updatePlan({done:[9]}).ok,false)
+  assert.equal(ledger.updatePlan({done:[8]}).ok,true)
+  assert.equal(ledger.isComplete(),true)
+})
+
+test('stable IDs distinguish repeated labels, aliases and explicit revisions', () => {
+  const ledger = new TaskLedger()
+  const goal = '安排'
+  ledger.updatePlan({goal,steps:['打开记事本','下一步','下一步']})
+  ledger.updatePlan({goal,steps:['启动记事本','下一步','下一步'],done:[0,1]})
+  assert.equal(ledger.active,2)
+  ledger.updatePlan({goal,steps:[{id:2,text:'进入末页'}]})
+  assert.deepEqual(ledger.steps.map(s=>s.id),[0,1,2])
+  assert.equal(ledger.steps[2].text,'进入末页')
+  ledger.updatePlan({done:[2]})
+  assert.ok(ledger.isComplete())
+})
+
+test('rejects over-capacity plans atomically without advancing existing progress', () => {
+  const ledger = new TaskLedger()
+  const steps = Array.from({length:60}, (_,i) => '步骤' + i)
+  ledger.updatePlan({goal:'整理',steps})
+  const before = ledger.snapshot()
+  assert.equal(ledger.updatePlan({goal:'整理',steps:['步骤0','新任务'],done:[0]}).reason,'plan_capacity')
+  assert.equal(ledger.updatePlan(JSON.stringify({goal:'整理',steps:[...steps,'新任务']})).reason,'plan_capacity')
+  assert.deepEqual(ledger.snapshot(),before)
+})
+
 test('normalizes a task checklist and derives the active step', () => {
   assert.equal(normalizePlan({ goal: '' , steps: ['a'] }), null)
   assert.equal(normalizePlan({ goal: '关闭应用', steps: [] }), null)

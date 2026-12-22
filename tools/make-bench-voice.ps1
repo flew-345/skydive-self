@@ -1,9 +1,11 @@
 ﻿# Run from repository root with Windows PowerShell (System.Speech).
+param([switch]$Fast)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Speech
 $voice=New-Object System.Speech.Synthesis.SpeechSynthesizer
 $voice.SelectVoiceByHints([System.Speech.Synthesis.VoiceGender]::Female,[System.Speech.Synthesis.VoiceAge]::Adult,0,[cultureinfo]'zh-CN')
-$voice.Rate=2
+$voice.Rate=if($Fast){5}else{2}
+$suffix=if($Fast){'-fast'}else{''}
 $format=New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(16000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono)
 $cases=[ordered]@{
   extended='在当前页面依次点击北京、上海、杭州、南京、成都、武汉、长沙、广州、天津、深圳、西安、宁波、青岛、厦门、三亚、苏州，共十六个城市，点完就停。'
@@ -15,7 +17,7 @@ $cases=[ordered]@{
 }
 [void][System.IO.Directory]::CreateDirectory("$PWD\tools\live-data")
 foreach($entry in $cases.GetEnumerator()){
-  $voice.SetOutputToWaveFile("$PWD\tools\live-data\$($entry.Key).wav",$format)
+  $voice.SetOutputToWaveFile("$PWD\tools\live-data\$($entry.Key)$suffix.wav",$format)
   $voice.Speak($entry.Value)
   $voice.SetOutputToNull()
 }

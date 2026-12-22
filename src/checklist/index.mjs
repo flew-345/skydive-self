@@ -17,7 +17,10 @@ function render(snapshot) {
   $('detail').textContent = snapshot.detail || ''
   const list = $('steps')
   list.textContent = ''
-  snapshot.steps.forEach((step, index) => {
+  const total = snapshot.steps.length
+  const start = Math.max(0, Math.min(total - 8, (snapshot.active ?? total) - 2))
+  if (total > 8) $('revision').textContent = (start + 1) + '–' + (start + 8) + ' / ' + total
+  snapshot.steps.slice(start, start + 8).forEach(step => {
     const item = document.createElement('li')
     item.dataset.status = step.status
     const mark = document.createElement('span')

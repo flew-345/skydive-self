@@ -13,7 +13,7 @@ module.exports = {
   },
   directories: { output: 'release' },
   files: ['src/**/*', 'package.json', 'README.md'],
-  asarUnpack: ['node_modules/koffi/**', 'src/native/uia-helper.ps1'],
+  asarUnpack: ['node_modules/koffi/**', 'src/native/uia-helper.ps1', 'src/native/frame-worker.mjs'],
   ...(runtime && fs.existsSync(runtime) ? { electronDist: runtime } : {}),
   nsis: {
     oneClick: false,

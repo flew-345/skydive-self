@@ -42,12 +42,14 @@ export async function capturePrimary(screen, capturer, driver) {
   return { id, bounds, scaleFactor, foreground, image: encodeFrame(source?.thumbnail), sample: visualSample(source.thumbnail), time: Date.now() }
 }
 
-export async function perform(action, frame, { driver, screen, panel, overlay, pointer, signal, verifyFocus, focusAnchor }) {
+export async function perform(action, frame, { driver, screen, panel, overlay, pointer, signal, verifyFocus, focusAnchor, recheck }) {
+  let started=false
   const verify = () => {
     signal.throwIfAborted()
-    if (screen.getPrimaryDisplay().id !== frame.id || Date.now() - frame.time > 20000 ||
+    if (screen.getPrimaryDisplay().id !== frame.id || (!recheck && Date.now() - frame.time > 20000) ||
         !frame.foreground || driver.foreground() !== frame.foreground ||
-        BigInt(frame.foreground) === panel.getNativeWindowHandle().readBigUInt64LE()) throw Error('Stale target')
+        BigInt(frame.foreground) === panel.getNativeWindowHandle().readBigUInt64LE())
+      throw Object.assign(Error('Stale target'),{code:started?'PARTIAL_INPUT':'STALE_FRAME',reason:'window'})
   }
   verify()
   if (['key', 'type'].includes(action.name) &&
@@ -85,6 +87,7 @@ export async function perform(action, frame, { driver, screen, panel, overlay, p
     }
     const start = screen.getCursorScreenPoint()
     await glide(start, p, 14)
+    if(recheck && action.name!=='move')await recheck()
     verify()
     if (action.name === 'click') {
       paint(p, true)
@@ -93,6 +96,7 @@ export async function perform(action, frame, { driver, screen, panel, overlay, p
     if (action.name === 'scroll') input.scroll(action.dx, action.dy)
     if (dest) {
       paint(p, true)
+      started=true
       const release = input.holdLeft()
       const abortDrag = () => {
         try { release() } catch { /* Never throw inside an abort event. */ }
@@ -106,9 +110,12 @@ export async function perform(action, frame, { driver, screen, panel, overlay, p
         if (!signal.aborted) release()
       }
     }
-  } else if (action.name === 'key') input.key(action.key)
-  else if (action.name === 'type') input.type(action.text, signal, verify)
-  else throw Error('Unsupported action')
-  await delay(420, null, { signal })
+  } else {
+    if(recheck)await recheck()
+    verify()
+    if (action.name === 'key') input.key(action.key)
+    else if (action.name === 'type') { started=true; input.type(action.text, signal, verify) }
+    else throw Error('Unsupported action')
+  }
   return focus ? { focus } : undefined
 }

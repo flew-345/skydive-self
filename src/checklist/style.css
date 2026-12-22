@@ -18,5 +18,6 @@ li[data-status="done"] .text { text-decoration:line-through; text-decoration-col
 li[data-status="active"] .mark { border-color:#71ebc4; background:#71ebc41f; color:#71ebc4; font-size:8px }
 li[data-status="done"] .mark { border-color:#71ebc488; color:#71ebc4; font-size:11px; border-style:solid }
 li[data-status="pending"] .mark { border-color:#7e8da166; background:transparent }
-.text { overflow-wrap:anywhere; min-width:0 }
+.text { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; min-width:0 }
+h1 { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden }
 #detail { margin:7px 0 0; padding-top:7px; border-top:1px solid #ffffff18; color:#c8d4e5; font-size:12px; line-height:1.4; overflow-wrap:anywhere }

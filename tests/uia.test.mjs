@@ -68,7 +68,9 @@ test('click grounding respects explicit conflicts, DPI, nearby ambiguity and hig
     return bridge.groundClick({name:'click',target,x,y:115},frame,screen)
   }
   const save = {...button,name:'保存'}
-  assert.equal((await query([button])).action.x,115)
+  const grounded=await query([button])
+  assert.equal(grounded.action.x,115)
+  assert.deepEqual(grounded.region,{x:100,y:100,width:30,height:30})
   assert.equal((await query([button,{...button,x:300}])).action.x,140)
   assert.equal((await query([{...button,w:1000}])).action.x,140)
   assert.equal((await query([save])).action.x,140)
@@ -108,7 +110,9 @@ test('label alone requires one exact visible enabled low-risk button and a compl
     bridge.snapshot=async(hwnd,opts)=>{assert.ok(opts.fresh);return {nodes,truncated}}
     return bridge.groundClick({name:'click',target:'蓝莓',...options},frame,screen)
   }
-  assert.equal((await locate([n])).action.x,120)
+  const labelled=await locate([n])
+  assert.equal(labelled.action.x,120)
+  assert.deepEqual(labelled.region,{x:100,y:100,width:40,height:24})
   for(const nodes of [[],[n,n],[{...n,name:'蓝莓果汁'}],[{...n,enabled:false}],[{...n,type:'Edit'}],[{...n,x:1200}]]){
     assert.equal((await locate(nodes)).blocked,true)
   }

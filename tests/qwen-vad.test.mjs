@@ -46,6 +46,29 @@ function setup(t) {
   return { turn, event, ready, state }
 }
 
+test('a missed VAD onset expires after local quiet without replaying audio or dispatching input', async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const {turn,ready,state}=setup(t)
+  await ready()
+  turn.audio(Buffer.alloc(3200))
+  turn.finish()
+  t.mock.timers.tick(4001)
+  assert.equal(turn.phase,'closed')
+  assert.match(state.stopped[0],/未检测到/)
+  assert.equal(state.actions.length,0)
+  assert.equal(turn.socket.sent.filter(e=>e.type==='input_audio_buffer.append').length,1)
+})
+
+test('late speech detection cancels the local no-speech deadline',async t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const {turn,ready,event}=setup(t)
+  await ready()
+  turn.finish()
+  await event('input_audio_buffer.speech_started')
+  t.mock.timers.tick(5000)
+  assert.equal(turn.phase,'listening')
+})
+
 test('semantic VAD starts the turn, queues images until audio, and auto-replies without response.create', async t => {
   const { turn, event, ready, state } = setup(t)
   await ready()
@@ -136,6 +159,7 @@ test('full realtime queue rotates at a tool boundary, ignores retired socket, an
   turn.image(frame)
   turn.audio(Buffer.alloc(3200))
   await event('conversation.item.input_audio_transcription.completed',{transcript:'填写表单并预览'})
+  turn.ledger.updatePlan({ goal: '整理后预览', steps: ['检查人数','确认行程'], done:[0] })
   const act=async i=>{
     await event('input_audio_buffer.committed')
     await event('response.done',{response:{output:[{
@@ -153,6 +177,10 @@ test('full realtime queue rotates at a tool boundary, ignores retired socket, an
   const sent=turn.socket.sent
   assert.equal(sent[0].session.turn_detection,null)
   assert.ok(JSON.stringify(sent).includes('填写表单并预览'))
+  const text = sent.find(e => e.item?.role === 'user').item.content[0].text
+  assert.match(text, /确认行程/)
+  assert.match(text, /"id":0,"text":"检查人数","status":"done"/)
+  turn.ledger.updatePlan({ done:[0,1] })
   assert.ok(!JSON.stringify(sent).includes('privateText'))
   assert.equal(sent.at(-2).image,'image9')
   assert.equal(turn.phase,'committing')

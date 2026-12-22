@@ -4,12 +4,91 @@ import { EventEmitter } from 'node:events'
 import { QwenTurn } from '../src/provider-broker/qwen.mjs'
 import { TaskLedger } from '../src/agent/task-ledger.mjs'
 
+test('checks final per-app state once and ignores quoted text and pages', async t => {
+  let reads = 0
+  const windows = [{exe:'notepad',title:'无标题 - 记事本'}]
+  const turn = new QwenTurn('fake',{windows:async()=>{reads++;return windows},stop(){}},Socket,{manual:true})
+  t.after(()=>turn.end())
+  assert.equal(await turn.windowIssue('关闭记事本再打开记事本'),'')
+  assert.match(await turn.windowIssue('打开记事本和计算器'),/计算器/)
+  assert.equal(reads,2)
+  assert.match(await turn.windowIssue('打开记事本，输入标题，然后关闭记事本'),/仍然存在/)
+  windows.length = 0
+  assert.equal(await turn.windowIssue('打开记事本，输入标题，然后关闭记事本'),'')
+  assert.equal(await turn.windowIssue('输入“打开记事本”，打开设置里的蓝牙页面'),'')
+  assert.equal(reads,4)
+})
+
 class Socket extends EventEmitter {
   sent = []
   send(raw) { this.sent.push(JSON.parse(raw)) }
   terminate() { this.emit('close') }
 }
 const frame = { id: 1, bounds: { x: 0, y: 0, width: 1920, height: 1080 }, foreground: 123, time: Date.now(), image: 'AAAA' }
+
+test('a confirmed unique label clears a conflict and a repeated list item is not dispatched twice', async t => {
+  const actions=[],traces=[]
+  let count=0
+  const turn=new QwenTurn('fake',{
+    capture:async()=>({...frame,sample:Buffer.alloc(160*90*4,count>=2?255:0),image:String(count++)}),
+    act:async a=>actions.push(a),stop(){},trace:e=>traces.push(e),
+    ground:async a=>a.x===undefined ? {via:'unique-label',action:{...a,x:100,y:100}} :
+      {blocked:true,code:'LABEL_CONFLICT',reason:'冲突'},
+  },Socket,{manual:true})
+  t.after(()=>turn.end())
+  const event=(type,data={})=>turn.receive(JSON.stringify({type,...data}))
+  const click=(id,params)=>event('response.done',{response:{output:[{
+    type:'function_call',name:'desktop_action',call_id:id,arguments:JSON.stringify({action:'click',target:'甲',...params})}]}})
+  turn.audio(Buffer.alloc(3200)); turn.finish()
+  await event('session.created'); await event('session.updated'); await event('input_audio_buffer.committed')
+  await event('conversation.item.input_audio_transcription.completed',{transcript:'依次点击甲、乙、丙。'})
+  await click('a',{x:300,y:200})
+  assert.ok(turn.task.conflict)
+  await event('input_audio_buffer.committed')
+  await click('b')
+  assert.equal(turn.task.conflict,false)
+  await event('input_audio_buffer.committed')
+  await click('c')
+  assert.equal(actions.length,1)
+  assert.ok(traces.some(e=>e.code==='ORDERED_DUPLICATE'))
+})
+
+test('compact updates can finish a ninth step while preserving the original labels', async t => {
+  const ledger=new TaskLedger()
+  const steps=Array.from({length:9},(_,i)=>'条目'+i)
+  ledger.updatePlan({goal:'核对列表',steps,done:[0,1,2,3,4,5,6,7]})
+  const turn=new QwenTurn('fake',{capture:async()=>frame,complete(){},stop(){}},Socket,{manual:true,ledger})
+  t.after(()=>turn.end())
+  const event=(type,data={})=>turn.receive(JSON.stringify({type,...data}))
+  turn.audio(Buffer.alloc(3200)); turn.finish()
+  await event('session.created'); await event('session.updated'); await event('input_audio_buffer.committed')
+  await event('response.done',{response:{output:[{type:'function_call',name:'desktop_action',call_id:'end',
+    arguments:JSON.stringify({action:'done',text:'完成',plan:{done:[8]}})}]}})
+  assert.ok(ledger.isComplete())
+  assert.equal(ledger.status,'done')
+  assert.deepEqual(ledger.steps.map(s=>s.text),steps)
+})
+
+test('alternating label and coordinate conflicts terminate before exhausting twelve retries', async t => {
+  const traces = []
+  const turn = new QwenTurn('fake', {
+    capture:async()=>frame, act:async()=>assert.fail('unexpected input'), stop(){},
+    trace:e=>traces.push(e),
+    ground:a=>a.target ? {blocked:true,code:'LABEL_CONFLICT',reason:'冲突'} : {action:a},
+  }, Socket, { manual:true })
+  t.after(()=>turn.end())
+  const event=(type,data={})=>turn.receive(JSON.stringify({type,...data}))
+  turn.audio(Buffer.alloc(3200)); turn.finish()
+  await event('session.created'); await event('session.updated'); await event('input_audio_buffer.committed')
+  for(let i=0;i<4;i++) {
+    if(turn.phase==='committing')await event('input_audio_buffer.committed')
+    await event('response.done',{response:{output:[{type:'function_call',name:'desktop_action',call_id:'a'+i,
+      arguments:JSON.stringify({action:'click',x:200,y:300,target:i%2?undefined:'选项'})}]}})
+  }
+  assert.equal(turn.phase,'closed')
+  assert.equal(traces.at(-1).code,'LOCATION_LIMIT')
+  assert.equal(turn.steps,0)
+})
 
 test('collects the model checklist before executing an action', async t => {
   const ledger = new TaskLedger()
@@ -81,11 +160,12 @@ test('a changed failed action gets a new recovery attempt while the total budget
   turn.audio(Buffer.alloc(3200)); turn.finish()
   await event('session.created'); await event('session.updated'); await event('input_audio_buffer.committed')
   for (let i = 0; i < 4; i++) {
+    if(turn.phase==='committing')await event('input_audio_buffer.committed')
     await event('response.done', { response: { status: 'completed', output: [
       { type: 'function_call', name: 'desktop_action', call_id: 'bad' + i, arguments: JSON.stringify({ action: 'click', x: 3000 + i, y: 0 }) },
     ] } })
   }
-  assert.equal(turn.phase, 'reply')
+  assert.equal(turn.phase, 'committing')
   assert.equal(turn.totalCorrections, 4)
   assert.equal(turn.corrections, 1)
 })
