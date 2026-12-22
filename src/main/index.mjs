@@ -24,6 +24,18 @@ async function readKey() {
   try { return (await safeStorage.decryptStringAsync(fs.readFileSync(keyPath))).result }
   catch { return '' }
 }
+function readSetting(name) {
+  try { return fs.readFileSync(path.join(app.getPath('userData'), name), 'utf8').trim() } catch { return '' }
+}
+function qwenConfig() {
+  const rawWorkspace = (process.env.SKYDIVE_QWEN_WORKSPACE_ID || readSetting('qwen.workspace')).trim()
+  const workspaceId = /^[A-Za-z0-9][A-Za-z0-9-]{2,64}$/.test(rawWorkspace) ? rawWorkspace : ''
+  const requested = (process.env.SKYDIVE_QWEN_MODEL || readSetting('qwen.model')).trim()
+  const model = workspaceId
+    ? (/^[A-Za-z0-9._-]{3,80}$/.test(requested) ? requested : 'qwen3.8-omni-flash-realtime')
+    : 'qwen3.5-omni-plus-realtime'
+  return { model, workspaceId }
+}
 
 function layout(open, reset = false) {
   const area = screen.getPrimaryDisplay().workArea
@@ -124,6 +136,7 @@ function beginUtterance() {
   controller = new AbortController()
   lastPrepareAt = 0
   if (turn) { turn.resume(); startFrameStream(turn); return }
+  const modelConfig = qwenConfig()
   const connection = new QwenTurn(activeKey, {
     capture: captureScreen,
     launch: (name, frame) => launchApp(name, controller.signal, frame),
@@ -154,7 +167,7 @@ function beginUtterance() {
         showResult(message)
       }
     }
-  })
+  }, undefined, modelConfig)
   turn = connection
   startFrameStream(connection)
 }

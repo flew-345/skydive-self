@@ -12,7 +12,9 @@
 | 0.5.2 | 本地发行归档 · [改进记录](RELIABILITY-0.5.2.md) | 本地进度与完成检查、控件定位、限制错误窗口输入。没有独立 Git 提交 |
 | 0.5.3 | 本次主分支源码 · [实测报告](BENCHMARK-0.5.3.md) · [18 条数据](bench-0.5.3.jsonl) | 增加会话切换、按唯一按钮名定位、语音期间静态帧去重和错误分类 |
 
-两个历史报告描述当时的行为。0.5.3 已修改转写的用途和跨会话逻辑。默认发布模型仍是 `qwen3.5-omni-plus-realtime`。此前参考了 [Freefall 的完成检查与定位设计](RELIABILITY-0.5.2.md#设计取舍)，本项目使用自己的 Windows UIA 和千问链路。
+两个历史报告描述当时的行为。0.5.3 已修改转写的用途和跨会话逻辑。此前参考了 [Freefall 的完成检查与定位设计](RELIABILITY-0.5.2.md#设计取舍)，本项目使用自己的 Windows UIA 和千问链路。
+
+**0.5.4 默认模型切换：** 主进程优先读取本机用户目录的 `qwen.workspace`（或环境变量 `SKYDIVE_QWEN_WORKSPACE_ID`），有北京业务空间 ID 时默认使用 `qwen3.8-omni-flash-realtime` 的业务空间绑定地址；没有业务空间配置时回退到 `qwen3.5-omni-plus-realtime` 的旧地址。可用 `qwen.model` 或 `SKYDIVE_QWEN_MODEL` 覆盖模型，便于回退。0.5.3 的真实测试数据仍是基于 `qwen3.5-omni-plus-realtime` 的历史基线。
 
 ## 从一条语音跟到执行结果
 

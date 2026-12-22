@@ -5,7 +5,14 @@ import { parseLaunch } from '../agent/launch-request.mjs'
 import { normalizeModelAction } from '../agent/model-action.mjs'
 import { ALLOWED_KEYS, validateAction } from '../agent/action-validator.mjs'
 
-const endpoint = 'wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3.5-omni-plus-realtime'
+const LEGACY_MODEL = 'qwen3.5-omni-plus-realtime'
+const PREFERRED_MODEL = 'qwen3.8-omni-flash-realtime'
+const DEFAULT_REGION = 'cn-beijing'
+export function qwenEndpoint({ model = LEGACY_MODEL, workspaceId = '', region = DEFAULT_REGION } = {}) {
+  const selected = String(model || (workspaceId ? PREFERRED_MODEL : LEGACY_MODEL)).trim()
+  if (workspaceId) return `wss://${workspaceId}.${region}.maas.aliyuncs.com/api-ws/v1/realtime?model=${encodeURIComponent(selected)}`
+  return `wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=${encodeURIComponent(selected)}`
+}
 const MAX_CORRECTIONS = 3
 const MAX_STEPS = 60
 // A real session rejected its ninth committed input (Turn queue overflow: capacity=8).
@@ -66,6 +73,8 @@ export class QwenTurn {
     this.launched = new Set()
     this.corrections = 0
     this.sequence = 0
+    this.model = options.model || (options.workspaceId ? PREFERRED_MODEL : LEGACY_MODEL)
+    this.endpoint = options.endpoint || qwenEndpoint({ model: this.model, workspaceId: options.workspaceId, region: options.region })
     // Production uses Qwen's server-side semantic VAD. Manual mode stays
     // available for deterministic unit tests and legacy fallback.
     this.autoVad = !options.manual
@@ -84,7 +93,7 @@ export class QwenTurn {
     this.phase = 'connecting'
     this.turnCount = 0
     const previous = this.socket
-    const socket = this.socket = new Socket(endpoint, {
+    const socket = this.socket = new Socket(this.endpoint, {
       headers: { Authorization: 'Bearer ' + key }, handshakeTimeout: 12000,
       perMessageDeflate: false, maxPayload: 2 * 1024 * 1024
     })
