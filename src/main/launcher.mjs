@@ -86,7 +86,7 @@ export function createLauncher(app, native = windowsApps(), catalog = startApps)
     if (!spec) return {ok:false, reason:'未找到唯一匹配的应用，请核对名称或使用可见图标'}
     const current = native.current()
     if (frame && (!frame.foreground || current.handle !== frame.foreground || Date.now() - frame.time > 30000)) throw Error('Stale target')
-    if (matchesWindow(spec,current)) return {ok:true, target:spec.name, state:'already_active'}
+    if (matchesWindow(spec,current)) return {ok:true, target:spec.name, state:'already_active', handle:current.handle}
     try { native.launch(spec) } catch { return {ok:false, reason:'Windows 未能启动应用'} }
     // Give slow and single-instance apps time to activate, without accepting a
     // random foreground change as proof that the requested app is ready.
@@ -96,7 +96,7 @@ export function createLauncher(app, native = windowsApps(), catalog = startApps)
       await delay(180, null, {signal})
       const win = native.current()
       if (matchesWindow(spec,win)) {
-        if (prior === win.handle) return {ok:true, target:spec.name, state:'active'}
+        if (prior === win.handle) return {ok:true, target:spec.name, state:'active', handle:win.handle}
         prior = win.handle
       } else prior = null
     } while (Date.now() < end)

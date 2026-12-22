@@ -25,3 +25,10 @@ test('accepts an optional short click target label and rejects oversized labels'
   assert.equal(validateAction({ name: 'click', x: 20, y: 30, target: 'x'.repeat(121) }, { width: 800, height: 400 }).ok, false)
   assert.equal(validateAction({ name: 'click', x: 20, y: 30, target: 7 }, { width: 800, height: 400 }).ok, false)
 })
+
+test('empty typing and stationary scroll fail without rejecting deliberate spaces', () => {
+  const bounds = {width:100,height:100}
+  assert.equal(validateAction({name:'type',text:''},bounds).ok,false)
+  assert.equal(validateAction({name:'type',text:' '},bounds).ok,true)
+  assert.equal(validateAction({name:'scroll',dx:0,dy:0},bounds).ok,false)
+})

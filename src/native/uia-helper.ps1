@@ -28,18 +28,19 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     $hwnd = [IntPtr]([long]$request.hwnd)
     $budget = if ($request.budgetMs) { [int]$request.budgetMs } else { 220 }
     $maxNodes = if ($request.maxNodes) { [int]$request.maxNodes } else { 350 }
-    $maxDepth = if ($request.maxDepth) { [int]$request.maxDepth } else { 8 }
+    $maxDepth = if ($request.maxDepth) { [int]$request.maxDepth } else { 14 }
     $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
     $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
     $nodes = New-Object System.Collections.ArrayList
     $queue = New-Object System.Collections.Queue
 
     $first = $walker.GetFirstChild($root)
-    while ($null -ne $first -and $queue.Count -lt 2000) {
+    while ($null -ne $first -and $queue.Count -lt 2000 -and $stopwatch.ElapsedMilliseconds -lt $budget) {
       $queue.Enqueue([pscustomobject]@{ element = $first; depth = 1 })
       $first = $walker.GetNextSibling($first)
     }
 
+    $depthLimited = $false
     $visited = 0
     while ($queue.Count -gt 0 -and $nodes.Count -lt $maxNodes -and $visited -lt 2000 -and $stopwatch.ElapsedMilliseconds -lt $budget) {
       $entry = $queue.Dequeue()
@@ -50,7 +51,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         $name = [string]$current.Name
         $rect = $current.BoundingRectangle
         $finite = ($rect.X -eq $rect.X) -and ($rect.Y -eq $rect.Y) -and ($rect.Width -eq $rect.Width) -and ($rect.Height -eq $rect.Height)
-        if ($name -and -not $current.IsOffscreen -and -not $rect.IsEmpty -and $finite -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
+        if (($name -or $current.ControlType -eq [System.Windows.Automation.ControlType]::Button) -and -not $current.IsOffscreen -and -not $rect.IsEmpty -and $finite -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
           $nodes.Add([pscustomobject]@{
             name = $name
             type = ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
@@ -64,10 +65,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         }
       } catch {}
 
+      if ($entry.depth -ge $maxDepth) { $depthLimited = $true }
       if ($entry.depth -lt $maxDepth -and $stopwatch.ElapsedMilliseconds -lt $budget) {
         try {
           $child = $walker.GetFirstChild($element)
-          while ($null -ne $child -and $queue.Count -lt 2000) {
+          while ($null -ne $child -and $queue.Count -lt 2000 -and $stopwatch.ElapsedMilliseconds -lt $budget) {
             $queue.Enqueue([pscustomobject]@{ element = $child; depth = $entry.depth + 1 })
             $child = $walker.GetNextSibling($child)
           }
@@ -81,7 +83,8 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       nodes = $nodes
       visited = $visited
       elapsedMs = [int]$stopwatch.ElapsedMilliseconds
-      truncated = [bool]($queue.Count -gt 0 -or $visited -ge 2000)
+      depthLimited = $depthLimited
+      truncated = [bool]($depthLimited -or $stopwatch.ElapsedMilliseconds -ge $budget -or $queue.Count -gt 0 -or $visited -ge 2000)
     })
   } catch {
     Send-Response ([pscustomobject]@{ id = $id; ok = $false; error = [string]$_.Exception.Message })

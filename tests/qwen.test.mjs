@@ -159,7 +159,7 @@ test('late responses and errors cannot act after stop or leak provider messages'
   assert.equal(stops.length,1)
   assert.doesNotMatch(stops[0],/dummy/)
 })
-test('rejects done once when the last mutating action left the screen unchanged', async t => {
+test('rejects repeated done when the last mutating action left the screen unchanged', async t => {
   const same = { image: 'same-frame', bounds: { width: 1920, height: 1080 } }
   const { start, event, actions, stops, sent } = fixture(t, { capture: async () => same })
   await start()
@@ -175,5 +175,100 @@ test('rejects done once when the last mutating action left the screen unchanged'
   assert.equal(stops.length, 0)
   assert.equal(sent.at(-1).type, 'response.create')
   await event('response.done', { response: { output: [{ ...done, call_id: 'd2' }] } })
-  assert.deepEqual(stops, ['完成'])
+  assert.equal(stops.length, 1)
+  assert.match(stops[0], /无法确认/)
+})
+
+test('a failed launch or foreground race cannot dispatch typing or claim success', async t => {
+  for (const result of [{ok:false},{ok:true,handle:123n}]) {
+    const {start,event,actions,turn,stops} = fixture(t,{launch:async()=>result})
+    await start()
+    await event('response.done',{response:{output:[{...tool,name:'open_apps',arguments:'{"targets":["记事本"]}'}]}})
+    await event('input_audio_buffer.committed')
+    await event('response.done',{response:{output:[{...tool,arguments:'{"action":"type","text":"甲"}'}]}})
+    assert.equal(turn.phase,'closed')
+    assert.equal(actions.length,0)
+    assert.equal(stops.length,1)
+  }
+})
+
+test('a plain text success cannot bypass a rejected done, next turn starts clean',async t=>{
+  const {start,event,turn,stops,captions}=fixture(t)
+  await start()
+  await event('conversation.item.input_audio_transcription.completed',{transcript:'打开记事本'})
+  await event('response.done',{response:{output:[{...tool,arguments:'{"action":"done"}'}]}})
+  assert.equal(turn.phase,'reply')
+  await event('response.text.delta',{delta:'已完成'})
+  await event('response.done',{response:{output:[]}})
+  assert.equal(turn.phase,'ready')
+  assert.ok(!captions.includes('已完成'))
+  assert.match(stops[0],/无法确认/)
+  turn.resume()
+  assert.equal(turn.task.warned,false)
+  assert.equal(turn.task.history.length,0)
+})
+
+test('a late visible result is shown to the model without repeating the action',async t=>{
+  let n=0
+  const {start,event,actions,turn,sent,stops}=fixture(t,{capture:async()=>{
+    const changed=++n>2
+    return {image:changed?'fresh':'same',sample:Buffer.alloc(160*90*4,changed?255:0),
+      foreground:1,bounds:{width:100,height:100}}
+  }})
+  const done={...tool,call_id:'d',arguments:'{"action":"done","text":"完成"}'}
+  await start()
+  await event('response.done',{response:{output:[tool]}})
+  await event('input_audio_buffer.committed')
+  await event('response.done',{response:{output:[done]}})
+  assert.equal(turn.phase,'committing')
+  assert.equal(sent.at(-2).image,'fresh')
+  await event('input_audio_buffer.committed')
+  await event('response.done',{response:{output:[{...done,call_id:'d2'}]}})
+  assert.deepEqual(stops,['完成'])
+  assert.equal(actions.length,1)
+})
+
+test('cancellation during grounding drops the pending click', async t=>{
+  let release
+  const {start,event,turn,actions}=fixture(t,{ground:()=>new Promise(resolve=>{release=resolve})})
+  await start()
+  const task=event('response.done',{response:{output:[tool]}})
+  turn.end()
+  release({name:'click',x:10,y:20})
+  await task
+  assert.equal(actions.length,0)
+})
+
+test('DashScope billing errors before session.updated show a local message and close safely',async t=>{
+  for(const event of [{code:'Arrearage',message:'provider details'},{type:'error',error:{code:'Arrearage'}}]){
+    const {turn,stops,actions}=fixture(t)
+    await turn.receive(JSON.stringify({type:'session.created'}))
+    await turn.receive(JSON.stringify(event))
+    assert.equal(turn.phase,'closed')
+    assert.match(stops[0],/账户欠费/)
+    assert.doesNotMatch(stops[0],/provider/)
+    assert.equal(actions.length,0)
+  }
+})
+
+test('websocket quota refusal is distinct from an ordinary disconnect and does not echo server detail',async t=>{
+  const {turn,stops}=fixture(t)
+  turn.socket.emit('close',1007,Buffer.from('Allocated quota exceeded, private detail'))
+  assert.match(stops[0],/配额/)
+  assert.doesNotMatch(stops[0],/private/)
+})
+
+test('a label-only click uses a unique UIA resolution once and never executes an unresolved point',async t=>{
+  for (const resolved of [true,false]) {
+    let attempts=0
+    const {start,event,actions}=fixture(t,{ground:a=>{
+      attempts++
+      return resolved?{via:'unique-label',action:{...a,x:50,y:120}}:{blocked:true}
+    }})
+    await start()
+    await event('response.done',{response:{output:[{...tool,arguments:'{"action":"click","target":"蓝莓"}'}]}})
+    assert.equal(attempts,1)
+    assert.equal(actions.length,Number(resolved))
+    if(resolved)assert.equal(actions[0].x,50)
+  }
 })

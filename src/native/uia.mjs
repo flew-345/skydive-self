@@ -13,6 +13,13 @@ const SNAP_TYPES = new Set([
   'CheckBox', 'RadioButton', 'SplitButton', 'Slider', 'Spinner',
 ])
 
+const sensitive = /保存|另存|删除|移除|清空|清除|发送|提交|付款|支付|下单|购买|确认|同意|授权|关闭|退出|卸载|发布|save|delete|remove|send|submit|pay|buy|confirm|close|purchase|publish|allow|install/i
+const blocked = reason => ({blocked:true, reason})
+function gap(node, point) {
+  return Math.hypot(Math.max(node.x - point.x,0,point.x-node.x-node.w),
+    Math.max(node.y-point.y,0,point.y-node.y-node.h))
+}
+
 export function normalizeControlLabel(value) {
   return String(value ?? '').normalize('NFKC').toLowerCase().replace(/\s+/gu, '').replace(/[\p{P}\p{S}]/gu, '')
 }
@@ -81,6 +88,18 @@ export function pickNearestControl(nodes, point, radius = 40) {
   return best ? best.node : null
 }
 
+function centerAction(action, control, frame, screen, via) {
+  const center = screen.screenToDipPoint({
+    x: Math.round(control.x + control.w / 2),
+    y: Math.round(control.y + control.h / 2),
+  })
+  const x = Math.round((center.x - frame.bounds.x) * 1000 / (frame.bounds.width - 1))
+  const y = Math.round((center.y - frame.bounds.y) * 1000 / (frame.bounds.height - 1))
+  if (![x,y].every(n=>Number.isFinite(n) && n>=0 && n<=1000))
+    return blocked('控件不在主屏内，请重新定位。')
+  return {action:{...action,x,y},via}
+}
+
 export class UiaBridge {
   constructor({ scriptPath, timeoutMs = 320 }) {
     this.scriptPath = scriptPath
@@ -99,6 +118,8 @@ export class UiaBridge {
     this.child = spawn('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', this.scriptPath,
     ], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
+    const child = this.child
+    const lost = () => { if (this.child === child) this.reset() }
     this.child.stdout.setEncoding('utf8')
     let buffered = ''
     this.child.stdout.on('data', (chunk) => {
@@ -117,9 +138,9 @@ export class UiaBridge {
         waiter.resolve(message)
       }
     })
-    this.child.on('error', () => this.reset())
-    this.child.on('exit', () => this.reset())
-    this.child.stdin.on('error', () => this.reset())
+    this.child.on('error', lost)
+    this.child.on('exit', lost)
+    this.child.stdin.on('error', lost)
   }
 
   reset() {
@@ -181,29 +202,69 @@ export class UiaBridge {
   async groundClick(action, frame, screen) {
     if (!action || action.name !== 'click') return action
     if (!frame?.bounds || !screen) return action
-    const snapshot = await this.snapshot(frame.foreground)
-    if (!snapshot?.nodes?.length) return action
+    const labelOnly = action.x === undefined && action.y === undefined
+    const snapshot = await this.snapshot(frame.foreground, {fresh:labelOnly || sensitive.test(action.target ?? '')})
+    this.cache = null
+    const label = normalizeControlLabel(action.target)
+    if (labelOnly) {
+      // Never infer a missing axis or use prefix/nearest matching without a point.
+      const refuse = () => blocked('没有找到唯一且可确认的按钮，请同时提供 x、y 两个数字坐标。')
+      if (!label || sensitive.test(label) || snapshot?.truncated || !snapshot?.nodes?.length ||
+          (action.button ?? 'left') !== 'left' || (action.count ?? 1) !== 1) return refuse()
+      const exact = s => String(s ?? '').normalize('NFKC').trim().toLowerCase()
+      const matches = snapshot.nodes.filter(n=>INTERACTIVE.has(n.type) && exact(n.name)===exact(action.target))
+      if (matches.length !== 1) return refuse()
+      const node = matches[0], scale = frame.scaleFactor || 1
+      if (node.type !== 'Button' || !node.enabled || !(node.w>0 && node.h>0) ||
+          node.w>320*scale || node.h>100*scale) return refuse()
+      return centerAction(action,node,frame,screen,'unique-label')
+    }
+    const fallback = via => sensitive.test(label)
+      ? blocked('没有确认目标按钮，请核对控件文字或用 ask 询问。') : {action,via}
+    if (!snapshot?.nodes?.length) return fallback(snapshot ? 'empty' : 'unavailable')
     try {
       const dipPoint = {
         x: frame.bounds.x + Math.round((frame.bounds.width - 1) * action.x / 1000),
         y: frame.bounds.y + Math.round((frame.bounds.height - 1) * action.y / 1000),
       }
       const physical = screen.dipToScreenPoint(dipPoint)
-      let control = typeof action.target === 'string' && action.target.trim()
-        ? pickControl(snapshot.nodes, action.target, physical)
-        : null
-      if (!control) control = pickNearestControl(snapshot.nodes, physical, 32 * (frame.scaleFactor || 1))
-      if (!control) return action
-      const centerDip = screen.screenToDipPoint({
-        x: Math.round(control.x + control.w / 2),
-        y: Math.round(control.y + control.h / 2),
-      })
-      const x = Math.round((centerDip.x - frame.bounds.x) * 1000 / (frame.bounds.width - 1))
-      const y = Math.round((centerDip.y - frame.bounds.y) * 1000 / (frame.bounds.height - 1))
-      if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1000 || y < 0 || y > 1000) return action
-      return { ...action, x, y }
+      const scale = frame.scaleFactor || 1
+      const near = snapshot.nodes.filter(n => INTERACTIVE.has(n.type) && n.w > 0 && n.h > 0 && gap(n,physical) <= 32*scale)
+      const inside = near.filter(n => gap(n,physical) === 0)
+      let control
+      if (label) {
+        const candidates = snapshot.nodes.filter(n => INTERACTIVE.has(n.type) && gap(n,physical) <= 96*scale &&
+          (normalizeControlLabel(n.name) === label || (!sensitive.test(n.name) && !sensitive.test(label))))
+        control = pickControl(candidates, label, physical)
+        if (!control && near.some(n => n.name && (gap(n,physical) === 0 || SNAP_TYPES.has(n.type))))
+          return blocked('附近控件与目标文字不符。请核对目标和坐标，不要省略标签强行重试。')
+        if (control && inside.some(n => n !== control && sensitive.test(n.name) && gap(control,physical) > 0))
+          return blocked('落点与其他重要按钮重叠，请重新定位。')
+        if (control && ['Edit','ComboBox'].includes(control.type) && gap(control,physical) === 0)
+          return {action,via:'inside-editor'}
+      } else {
+        // Never move a caret, guess between neighbours or redirect a right-click.
+        if (inside.some(n => !SNAP_TYPES.has(n.type)) || action.button === 'right')
+          return {action,via:'coordinates'}
+        const compact = near.filter(n => SNAP_TYPES.has(n.type) && n.w <= 220*scale && n.h <= 80*scale)
+        const choices = compact.filter(n => gap(n,physical) === 0)
+        const pool = choices.length ? choices : compact
+        if (pool.length === 1 && pool[0].name && !sensitive.test(pool[0].name))
+          control = pickNearestControl(pool, physical, 32*scale)
+        else if (!choices.length && pool.length > 1 && !snapshot.truncated &&
+          pool.every(n => n.enabled !== false && n.name && !sensitive.test(n.name))) {
+          // A narrow gap between rows can put two controls in the search radius.
+          // Snap only a very small miss with a clear distance margin in DIP.
+          const [first,second] = pool.map(n=>({node:n,d:gap(n,physical)/scale})).sort((a,b)=>a.d-b.d)
+          if (first.d <= 8 && second.d-first.d >= 12) control = first.node
+        }
+        if (inside.some(n => sensitive.test(n.name)))
+          return blocked('该按钮需要明确目标文字，请先核对标签。')
+      }
+      if (!control) return fallback(snapshot.truncated ? 'partial' : 'coordinates')
+      return centerAction(action,control,frame,screen,label ? 'label' : 'nearby')
     } catch {
-      return action
+      return fallback('unavailable')
     }
   }
 

@@ -1,3 +1,4 @@
+import { visualSample } from '../agent/screen-effect.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 
 export function pointOnDisplay({ x, y, width, height }, nx, ny) {
@@ -28,7 +29,7 @@ export async function capturePrimary(screen, capturer, driver) {
   const source = sources.find(src => src.display_id === String(id)) ??
     (sources.length === 1 && screen.getAllDisplays().length === 1 ? sources[0] : null)
   if (driver.foreground() !== foreground) throw Error('Focus changed')
-  return { id, bounds, scaleFactor, foreground, image: encodeFrame(source?.thumbnail), time: Date.now() }
+  return { id, bounds, scaleFactor, foreground, image: encodeFrame(source?.thumbnail), sample: visualSample(source.thumbnail), time: Date.now() }
 }
 
 export async function perform(action, frame, { driver, screen, panel, overlay, pointer, signal }) {

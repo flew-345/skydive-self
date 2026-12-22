@@ -33,10 +33,11 @@ export function validateAction(action, { width, height, observationId, currentOb
       break
     case 'scroll':
       if ((action.x !== undefined || action.y !== undefined) && !point(action.x, action.y)) return { ok: false, reason: 'Invalid scroll coordinates' }
+      if (action.dx === 0 && action.dy === 0) return { ok:false, reason:'Scroll requires movement' }
       if (![action.dx, action.dy].every(Number.isFinite) || Math.abs(action.dx) > 1000 || Math.abs(action.dy) > 1000) return { ok: false, reason: 'Scroll is out of range' }
       break
     case 'type':
-      if (typeof action.text !== 'string' || action.text.length > 4000) return { ok: false, reason: 'Text is invalid or too long' }
+      if (typeof action.text !== 'string' || !action.text.length || action.text.length > 4000) return { ok: false, reason: 'Text is invalid or too long' }
       break
     case 'key':
       if (!KEY_ALLOWLIST.has(canonicalKey(action.key))) return { ok: false, reason: 'Key is not allowed' }

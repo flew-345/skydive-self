@@ -57,3 +57,63 @@ test('nearest-control fallback snaps a small miss to a compact button but ignore
   assert.equal(pickNearestControl([editor], { x: 100, y: 100 }, 32), null)
   assert.equal(pickNearestControl([button], { x: 200, y: 200 }, 32), null)
 })
+
+test('click grounding respects explicit conflicts, DPI, nearby ambiguity and high-impact labels', async () => {
+  const bridge = new UiaBridge({scriptPath:'unused'})
+  const frame = {foreground:1,bounds:{x:0,y:0,width:1001,height:1001},scaleFactor:2}
+  const screen = {dipToScreenPoint:({x,y})=>({x:x*2,y:y*2}),screenToDipPoint:({x,y})=>({x:x/2,y:y/2})}
+  const button = {name:'详情',type:'Button',x:200,y:200,w:60,h:60,enabled:true}
+  const query = async (nodes,target,x=140) => {
+    bridge.snapshot = async () => nodes && {nodes}
+    return bridge.groundClick({name:'click',target,x,y:115},frame,screen)
+  }
+  const save = {...button,name:'保存'}
+  assert.equal((await query([button])).action.x,115)
+  assert.equal((await query([button,{...button,x:300}])).action.x,140)
+  assert.equal((await query([{...button,w:1000}])).action.x,140)
+  assert.equal((await query([save])).action.x,140)
+  assert.equal((await query([save],'保存')).action.x,115)
+  assert.equal((await query([save],'另存为')).blocked,true)
+  assert.equal((await query([save],undefined,110)).blocked,true)
+  assert.equal((await query([save],'保存为')).blocked,true)
+  assert.equal((await query(null,'删除')).blocked,true)
+  assert.equal((await query(null,'详情')).via,'unavailable')
+  bridge.close()
+})
+
+test('between rows, snap a small clear miss but leave ties, sensitive neighbours and incomplete scans alone',async()=>{
+  const bridge=new UiaBridge({scriptPath:'unused'})
+  const frame={foreground:1,bounds:{x:0,y:0,width:1001,height:1001},scaleFactor:2}
+  const screen={dipToScreenPoint:({x,y})=>({x:x*2,y:y*2}),screenToDipPoint:({x,y})=>({x:x/2,y:y/2})}
+  const first={name:'成都',type:'Button',x:200,y:200,w:60,h:60,enabled:true}
+  const second={...first,name:'武汉',y:316}
+  const run=async(y,other=second,truncated=false)=>{
+    bridge.snapshot=async()=>({nodes:[other,first],truncated})
+    return (await bridge.groundClick({name:'click',x:115,y},frame,screen)).action.y
+  }
+  assert.equal(await run(136),115)
+  assert.equal(await run(144),144)
+  assert.equal(await run(136,{...second,name:'删除'}),136)
+  assert.equal(await run(136,second,true),136)
+  assert.equal(await run(139),139)
+  bridge.close()
+})
+
+test('label alone requires one exact visible enabled low-risk button and a complete snapshot',async()=>{
+  const bridge=new UiaBridge({scriptPath:'unused'})
+  const frame={foreground:1,bounds:{x:0,y:0,width:1001,height:1001}}
+  const screen={screenToDipPoint:p=>p}
+  const n={name:'蓝莓',type:'Button',x:100,y:100,w:40,h:24,enabled:true}
+  async function locate(nodes,options={},truncated=false){
+    bridge.snapshot=async(hwnd,opts)=>{assert.ok(opts.fresh);return {nodes,truncated}}
+    return bridge.groundClick({name:'click',target:'蓝莓',...options},frame,screen)
+  }
+  assert.equal((await locate([n])).action.x,120)
+  for(const nodes of [[],[n,n],[{...n,name:'蓝莓果汁'}],[{...n,enabled:false}],[{...n,type:'Edit'}],[{...n,x:1200}]]){
+    assert.equal((await locate(nodes)).blocked,true)
+  }
+  assert.equal((await locate([n],{},true)).blocked,true)
+  assert.equal((await locate([n],{count:2})).blocked,true)
+  assert.equal((await locate([{...n,name:'发送'}],{target:'发送'})).blocked,true)
+  bridge.close()
+})

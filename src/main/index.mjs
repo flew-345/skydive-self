@@ -55,7 +55,7 @@ function display(data, ms = 0) {
 async function captureScreen() {
   if (!driver) throw Error('没有可用的桌面驱动')
   const frame = await capturePrimary(screen, desktopCapturer, driver)
-  latestFrame = frame
+  if (activeKey && (!latestFrame || frame.time >= latestFrame.time)) latestFrame = frame
   return frame
 }
 function stopFrameStream() {
@@ -65,7 +65,7 @@ function startFrameStream(connection) {
   const id = ++frameStreamId
   // A frame from the previous action is usually still current; send it
   // immediately so even a very short utterance has visual context.
-  if (latestFrame && Date.now() - latestFrame.time < 15000 &&
+  if (latestFrame && Date.now() - latestFrame.time < 2500 &&
       driver?.foreground?.() === latestFrame.foreground) {
     connection.image(latestFrame)
   }
@@ -108,6 +108,7 @@ function showResult(message) {
 function cancel(message = '已停止') {
   const active = Boolean(activeKey)
   activeKey = ''
+  latestFrame = null
   endConnection()
   if (globalShortcut.isRegistered('Escape')) globalShortcut.unregister('Escape')
   send(panel, 'idle')
