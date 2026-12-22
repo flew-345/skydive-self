@@ -6,18 +6,44 @@ import { createLauncher } from './launcher.mjs'
 import { UiaBridge } from '../native/uia.mjs'
 import { QwenTurn } from '../provider-broker/qwen.mjs'
 import { capturePrimary, perform } from './desktop.mjs'
+import { TaskLedger } from '../agent/task-ledger.mjs'
+import { TaskTelemetry } from '../agent/task-telemetry.mjs'
 
-let panel, overlay, driver, launchApp, grounder, keyPath, turn, controller, hideTimer
+let panel, overlay, checklist, driver, launchApp, grounder, keyPath, turn, controller, hideTimer
+let taskLedger, telemetry
+let checklistPositioned = false
 let latestFrame = null
 let frameStreamId = 0
 let lastPrepareAt = 0
 let hasKey = false
 let expanded = false
 let quitting = false
+// Capture protection hides the overlay and virtual cursor from screen sharing
+// (including Tencent Meeting). Keep it opt-in for privacy-focused sessions.
+const protectContent = process.env.SKYDIVE_CONTENT_PROTECTION === '1'
 const alive = win => win && !win.isDestroyed() && !win.webContents.isDestroyed()
 const trusted = event => alive(panel) && event.sender === panel.webContents
 function send(win, channel, data) {
   if (alive(win) && !quitting) win.webContents.send(channel, data)
+}
+function showChecklist(snapshot) {
+  if (!alive(checklist)) return
+  if (quitting || !snapshot?.hasPlan) {
+    if (!quitting) checklist.hide()
+    return
+  }
+  send(checklist, 'checklist', snapshot)
+  const area = screen.getPrimaryDisplay().workArea
+  const width = 360
+  const height = Math.min(430, 82 + snapshot.steps.length * 36 + (snapshot.detail ? 24 : 0))
+  if (!checklistPositioned) {
+    checklist.setBounds({ x: area.x + area.width - width - 14, y: area.y + 14, width, height })
+    checklistPositioned = true
+  } else {
+    const placed = checklist.getBounds()
+    checklist.setBounds({ x: placed.x, y: placed.y, width, height })
+  }
+  if (!checklist.isVisible()) checklist.showInactive()
 }
 
 async function readKey() {
@@ -106,13 +132,13 @@ function prepareFromTranscript(text) {
 }
 // The microphone belongs to the conversation, not to a single utterance.
 let activeKey = ''
-function endConnection() {
+function endConnection(code = 'USER_STOP') {
   stopFrameStream()
   controller?.abort()
   controller = null
   const old = turn
   turn = null
-  old?.end()
+  old?.end(undefined, code)
 }
 function showResult(message) {
   display(message ? { text: message, final: true } : null, Math.min(20000, 4500 + (message?.length ?? 0) * 160))
@@ -121,7 +147,8 @@ function cancel(message = '已停止') {
   const active = Boolean(activeKey)
   activeKey = ''
   latestFrame = null
-  endConnection()
+  endConnection('USER_CANCEL')
+  taskLedger?.reset()
   if (globalShortcut.isRegistered('Escape')) globalShortcut.unregister('Escape')
   send(panel, 'idle')
   showResult(active ? message : null)
@@ -132,22 +159,35 @@ function beginUtterance() {
   display(null)
   send(overlay, 'display', { reset: true })
   // An interrupted operation must never execute late actions in a new turn.
-  if (turn && turn.phase !== 'ready') endConnection()
+  const keepTask = Boolean(taskLedger?.hasPlan() && !taskLedger.isComplete())
+  const inherited = keepTask
+  if (turn && turn.phase !== 'ready') {
+    endConnection('INTERRUPTED_BY_USER')
+    if (inherited) taskLedger.setStatus('revising', '正在听取你的修正…')
+  } else if (!keepTask) {
+    taskLedger?.reset()
+  }
   controller = new AbortController()
   lastPrepareAt = 0
   if (turn) { turn.resume(); startFrameStream(turn); return }
   const modelConfig = qwenConfig()
+  telemetry?.record({ type: 'turn_start', model: modelConfig.model, inherited })
   const connection = new QwenTurn(activeKey, {
     capture: captureScreen,
     launch: (name, frame) => launchApp(name, controller.signal, frame),
     ground: (action, frame) => grounder ? grounder.groundClick(action, frame, screen) : action,
-    act: (action, frame) => perform(action, frame, { driver, screen, panel, overlay, signal: controller.signal,
+    windows: () => grounder ? grounder.windows() : null,
+    act: (action, frame, context) => perform(action, frame, { driver, screen, panel, overlay, signal: controller.signal,
+      focusAnchor: context?.focusAnchor,
+      verifyFocus: (a, f, anchor, signal) => grounder ? grounder.verifyFocus(a, f, anchor, screen, signal) : { ok: true, verified: false },
       pointer: point => display({ point }) }),
     transcript: heard => display({ heard }),
     prepare: prepareFromTranscript,
     caption: text => display({ text }),
+    trace: event => telemetry?.record(event),
     committed: () => {
       stopFrameStream()
+      display(null)
       send(panel, 'processing')
     },
     complete: message => {
@@ -167,7 +207,7 @@ function beginUtterance() {
         showResult(message)
       }
     }
-  }, undefined, modelConfig)
+  }, undefined, { ...modelConfig, ledger: taskLedger, inherited })
   turn = connection
   startFrameStream(connection)
 }
@@ -251,7 +291,25 @@ function makeWindow(isPanel) {
       devTools: false, additionalArguments: isPanel ? [] : ['--skydive-overlay'] }
   })
   win.setMenu(null)
-  win.setContentProtection(true)
+  win.setContentProtection(protectContent)
+  win.setAlwaysOnTop(true, 'screen-saver')
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-navigate', event => event.preventDefault())
+  win.webContents.on('render-process-gone', () => { if (!quitting) app.quit() })
+  return win
+}
+
+function makeChecklistWindow() {
+  const win = new BrowserWindow({
+    title: 'Skydive 任务清单', show: false, width: 360, height: 220,
+    frame: false, transparent: true, hasShadow: true, resizable: false, maximizable: false,
+    fullscreenable: false, focusable: false, skipTaskbar: true, alwaysOnTop: true,
+    webPreferences: { preload: path.join(import.meta.dirname, '../preload/index.cjs'),
+      sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false,
+      devTools: false, additionalArguments: ['--skydive-checklist'] }
+  })
+  win.setMenu(null)
+  win.setContentProtection(protectContent)
   win.setAlwaysOnTop(true, 'screen-saver')
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
@@ -261,19 +319,23 @@ function makeWindow(isPanel) {
 
 async function launch() {
   keyPath = path.join(app.getPath('userData'), 'qwen.key')
+  telemetry = new TaskTelemetry(path.join(app.getPath('userData'), 'trace.jsonl'))
+  taskLedger = new TaskLedger({ onChange: showChecklist })
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     callback(Boolean(activeKey && alive(panel) && wc === panel.webContents && permission === 'media'
       && details.mediaTypes?.length === 1 && details.mediaTypes[0] === 'audio'))
   })
   panel = makeWindow(true)
   overlay = makeWindow(false)
+  checklist = makeChecklistWindow()
   panel.on('closed', () => { if (!quitting) app.quit() })
   overlay.setBounds(screen.getPrimaryDisplay().bounds)
   overlay.setIgnoreMouseEvents(true)
   registerActions()
   for (const event of ['lock-screen', 'suspend']) powerMonitor.on(event, () => { if (activeKey) cancel() })
   await Promise.all([panel.loadFile(path.join(import.meta.dirname, '../ui/index.html')),
-    overlay.loadFile(path.join(import.meta.dirname, '../overlay/index.html'))])
+    overlay.loadFile(path.join(import.meta.dirname, '../overlay/index.html')),
+    checklist.loadFile(path.join(import.meta.dirname, '../checklist/index.html'))])
   hasKey = Boolean(await readKey())
   if (quitting) return
   layout(!hasKey, true)
@@ -282,6 +344,8 @@ async function launch() {
     cancel()
     overlay.setBounds(screen.getPrimaryDisplay().bounds)
     layout(expanded, true)
+    checklistPositioned = false
+    showChecklist(taskLedger?.snapshot())
   }
   for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, reset)
 }
@@ -298,7 +362,7 @@ else {
     quitting = true
     clearTimeout(hideTimer)
     activeKey = ''
-    endConnection()
+    endConnection('APP_QUIT')
     grounder?.close()
     globalShortcut.unregisterAll()
   })

@@ -2,6 +2,8 @@ const { contextBridge, ipcRenderer } = require('electron')
 const on = name => fn => { ipcRenderer.on(name, (_event, value) => fn(value)) }
 if (process.argv.includes('--skydive-overlay')) {
   contextBridge.exposeInMainWorld('onDisplay', on('display'))
+} else if (process.argv.includes('--skydive-checklist')) {
+  contextBridge.exposeInMainWorld('onChecklist', on('checklist'))
 } else {
   contextBridge.exposeInMainWorld('sky', {
     close: () => ipcRenderer.send('close'),

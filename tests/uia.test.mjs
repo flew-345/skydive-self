@@ -117,3 +117,21 @@ test('label alone requires one exact visible enabled low-risk button and a compl
   assert.equal((await locate([{...n,name:'发送'}],{target:'发送'})).blocked,true)
   bridge.close()
 })
+
+test('focus verification matches the clicked control and rejects password/unconfirmed focus',async()=>{
+  const bridge=new UiaBridge({scriptPath:'unused'})
+  const frame={foreground:1,bounds:{x:0,y:0,width:1001,height:1001},scaleFactor:1}
+  const screen={dipToScreenPoint:p=>p}
+  const anchor={x:500,y:500,bounds:frame.bounds,scaleFactor:1}
+  bridge.focus=async()=>({ok:true,found:true,control:{type:'Edit',x:400,y:400,w:200,h:100,enabled:true,isPassword:false}})
+  assert.equal((await bridge.verifyFocus({name:'type',text:'x'},frame,anchor,screen)).ok,true)
+  bridge.focus=async()=>({ok:true,found:true,control:{type:'Edit',x:400,y:400,w:200,h:100,enabled:true,isPassword:true}})
+  const blocked=await bridge.verifyFocus({name:'type',text:'x'},frame,anchor,screen)
+  assert.equal(blocked.ok,false)
+  assert.equal(blocked.kind,'password')
+  bridge.focus=async()=>({ok:true,found:false})
+  const direct=await bridge.verifyFocus({name:'type',text:'x'},frame,null,screen)
+  assert.equal(direct.ok,true)
+  assert.equal(direct.verified,false)
+  bridge.close()
+})

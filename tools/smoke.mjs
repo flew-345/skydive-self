@@ -68,7 +68,12 @@ try {
   await app.whenReady()
   let panel
   await until(()=>{ panel=BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Skydive Self');return panel?.isVisible() },'setup')
-  const overlay=BrowserWindow.getAllWindows().find(w=>w!==panel)
+  const overlay=BrowserWindow.getAllWindows().find(w=>w!==panel && w.getTitle()==='Skydive 字幕')
+  const checklist=BrowserWindow.getAllWindows().find(w=>w.getTitle()==='Skydive 任务清单')
+  assert(overlay && checklist)
+  checklist.webContents.send('checklist', { hasPlan:true, goal:'关闭后台应用', revision:2, status:'in_progress',
+    steps:[{text:'找到入口',status:'done'},{text:'关闭',status:'active'},{text:'确认',status:'pending'}], active:1, detail:'' })
+  await until(()=>checklist.webContents.executeJavaScript("document.querySelector('#goal').textContent==='关闭后台应用' && document.querySelectorAll('#steps li').length===3"),'checklist render')
   const js=source=>panel.webContents.executeJavaScript(source,true)
   const text=()=>overlay.webContents.executeJavaScript("document.querySelector('#caption').textContent")
   const shot=async name=>{

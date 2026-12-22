@@ -28,3 +28,20 @@ test('keeps listening in silence, includes pre-roll, then separates two utteranc
   assert.equal(turns[0].length,21)
   assert.equal(gate.buffer.length,6)
 })
+
+test('needs sustained, louder evidence before interrupting a running task', () => {
+  let began = 0
+  const gate = new SpeechGate({
+    begin: () => began++, audio: () => {}, finish: () => {}, busy: () => true,
+  })
+  for (let i = 0; i < 900; i++) gate.push('quiet', .001)
+  for (let i = 0; i < 4; i++) gate.push('loud', .05)
+  assert.equal(began, 0)
+  for (let i = 0; i < 8; i++) gate.push('quiet', .001)
+  for (let i = 0; i < 200; i++) gate.push('quiet', .001)
+  gate.push('music', .02)
+  gate.push('music', .02)
+  assert.equal(began, 0)
+  for (let i = 0; i < 5; i++) gate.push('voice', .05)
+  assert.equal(began, 1)
+})

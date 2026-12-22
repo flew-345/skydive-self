@@ -1,4 +1,6 @@
 import { spawn } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
+import { canonicalKey } from '../agent/action-validator.mjs'
 
 const INTERACTIVE = new Set([
   'Button', 'Hyperlink', 'MenuItem', 'TabItem', 'ListItem', 'TreeItem', 'DataItem',
@@ -14,7 +16,8 @@ const SNAP_TYPES = new Set([
 ])
 
 const sensitive = /保存|另存|删除|移除|清空|清除|发送|提交|付款|支付|下单|购买|确认|同意|授权|关闭|退出|卸载|发布|save|delete|remove|send|submit|pay|buy|confirm|close|purchase|publish|allow|install/i
-const blocked = reason => ({blocked:true, reason})
+const blocked = (reason, code = 'GROUNDING_BLOCKED') => ({blocked:true, reason, code})
+const EDITABLE_TYPES = new Set(['Edit', 'Document', 'ComboBox'])
 function gap(node, point) {
   return Math.hypot(Math.max(node.x - point.x,0,point.x-node.x-node.w),
     Math.max(node.y-point.y,0,point.y-node.y-node.h))
@@ -190,6 +193,65 @@ export class UiaBridge {
     return result && result.ok ? result : null
   }
 
+  async focus(hwnd, { timeoutMs = this.timeoutMs } = {}) {
+    if (hwnd == null) return null
+    const result = await this.request({ cmd: 'focus', hwnd: String(hwnd) }, timeoutMs)
+    return result?.ok ? result : null
+  }
+
+  async windows({ timeoutMs = 1500 } = {}) {
+    const result = await this.request({ cmd: 'windows' }, timeoutMs)
+    return result?.ok && Array.isArray(result.windows) ? result.windows : null
+  }
+
+  // Verify the focused control before typing/pasting. A click anchor is the
+  // last click the model asked us to perform; its physical point must land
+  // inside the focused control. Without an anchor, an already-focused editor
+  // remains directly usable. UIA-unavailable falls open only in that case.
+  async verifyFocus(action, frame, anchor, screen, signal) {
+    const isInput = action?.name === 'type' ||
+      (action?.name === 'key' && canonicalKey(action.key) === 'CTRL+V')
+    if (!isInput) return { ok: true, verified: false }
+    let point = null
+    if (anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y) && anchor.bounds) {
+      const dip = {
+        x: anchor.bounds.x + Math.round((anchor.bounds.width - 1) * anchor.x / 1000),
+        y: anchor.bounds.y + Math.round((anchor.bounds.height - 1) * anchor.y / 1000),
+      }
+      try { point = screen?.dipToScreenPoint ? screen.dipToScreenPoint(dip) : dip } catch {}
+    }
+    const tolerance = 6 * (anchor?.scaleFactor || frame?.scaleFactor || 1)
+    const check = async () => {
+      const info = await this.focus(frame?.foreground)
+      if (!info || info.found === false || !info.control) return { ok: false, kind: 'unavailable', reason: '未能确认当前输入焦点，已暂停输入。请先点击目标输入框。' }
+      const control = info.control
+      if (control.enabled === false) return { ok: false, kind: 'not-editable', reason: '当前焦点控件未启用，未输入文字。请先点击目标输入框。' }
+      if (control.isPassword) return { ok: false, kind: 'password', reason: '当前焦点是密码或安全输入框，已暂停输入，请手动处理。' }
+      if (!EDITABLE_TYPES.has(String(control.type || '')) || control.readOnly === true) {
+        return { ok: false, kind: 'not-editable', reason: '当前焦点不在可编辑输入框，未输入文字。请先点击目标输入框。' }
+      }
+      if (point && [control.x, control.y, control.w, control.h].every(Number.isFinite)) {
+        const inside = point.x >= control.x - tolerance && point.x <= control.x + control.w + tolerance &&
+          point.y >= control.y - tolerance && point.y <= control.y + control.h + tolerance
+        if (!inside) return { ok: false, kind: 'mismatch', reason: '输入焦点仍不在刚点击的目标输入框，未向当前焦点输入。请重新定位目标输入框。' }
+      }
+      return { ok: true, verified: true, controlType: control.type }
+    }
+    let result = null
+    for (let attempt = 0; attempt < 5; attempt++) {
+      signal?.throwIfAborted?.()
+      result = await check()
+      if (result.ok) return result
+      if (point && result.kind !== 'password' && attempt < 4) {
+        await delay(90, null, signal ? { signal } : undefined)
+        continue
+      }
+      break
+    }
+    if (!point && result.kind === 'unavailable') return { ok: true, verified: false }
+    return result
+  }
+
   // Partial transcription is only used to warm this cache. It never executes
   // an action by itself; a fresh foreground/accessibility check still happens
   // if the cached snapshot is stale or the foreground window changed.
@@ -208,19 +270,19 @@ export class UiaBridge {
     const label = normalizeControlLabel(action.target)
     if (labelOnly) {
       // Never infer a missing axis or use prefix/nearest matching without a point.
-      const refuse = () => blocked('没有找到唯一且可确认的按钮，请同时提供 x、y 两个数字坐标。')
+      const refuse = () => blocked('没有找到唯一且可确认的控件，请同时提供 x、y 两个数字坐标。', 'UNIQUE_LABEL_UNAVAILABLE')
       if (!label || sensitive.test(label) || snapshot?.truncated || !snapshot?.nodes?.length ||
           (action.button ?? 'left') !== 'left' || (action.count ?? 1) !== 1) return refuse()
       const exact = s => String(s ?? '').normalize('NFKC').trim().toLowerCase()
       const matches = snapshot.nodes.filter(n=>INTERACTIVE.has(n.type) && exact(n.name)===exact(action.target))
       if (matches.length !== 1) return refuse()
       const node = matches[0], scale = frame.scaleFactor || 1
-      if (node.type !== 'Button' || !node.enabled || !(node.w>0 && node.h>0) ||
+      if (!SNAP_TYPES.has(node.type) || !node.enabled || !(node.w>0 && node.h>0) ||
           node.w>320*scale || node.h>100*scale) return refuse()
       return centerAction(action,node,frame,screen,'unique-label')
     }
     const fallback = via => sensitive.test(label)
-      ? blocked('没有确认目标按钮，请核对控件文字或用 ask 询问。') : {action,via}
+      ? blocked('没有确认目标按钮，请核对控件文字或用 ask 询问。', 'SENSITIVE_UNCONFIRMED') : {action,via}
     if (!snapshot?.nodes?.length) return fallback(snapshot ? 'empty' : 'unavailable')
     try {
       const dipPoint = {
@@ -237,9 +299,9 @@ export class UiaBridge {
           (normalizeControlLabel(n.name) === label || (!sensitive.test(n.name) && !sensitive.test(label))))
         control = pickControl(candidates, label, physical)
         if (!control && near.some(n => n.name && (gap(n,physical) === 0 || SNAP_TYPES.has(n.type))))
-          return blocked('附近控件与目标文字不符。请核对目标和坐标，不要省略标签强行重试。')
+          return blocked('附近控件与目标文字不符。请核对目标和坐标，不要省略标签强行重试。', 'LABEL_CONFLICT')
         if (control && inside.some(n => n !== control && sensitive.test(n.name) && gap(control,physical) > 0))
-          return blocked('落点与其他重要按钮重叠，请重新定位。')
+          return blocked('落点与其他重要按钮重叠，请重新定位。', 'SENSITIVE_OVERLAP')
         if (control && ['Edit','ComboBox'].includes(control.type) && gap(control,physical) === 0)
           return {action,via:'inside-editor'}
       } else {
@@ -259,7 +321,7 @@ export class UiaBridge {
           if (first.d <= 8 && second.d-first.d >= 12) control = first.node
         }
         if (inside.some(n => sensitive.test(n.name)))
-          return blocked('该按钮需要明确目标文字，请先核对标签。')
+          return blocked('该按钮需要明确目标文字，请先核对标签。', 'SENSITIVE_TARGET_REQUIRED')
       }
       if (!control) return fallback(snapshot.truncated ? 'partial' : 'coordinates')
       return centerAction(action,control,frame,screen,label ? 'label' : 'nearby')

@@ -1,5 +1,15 @@
 import { visualSample } from '../agent/screen-effect.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { canonicalKey } from '../agent/action-validator.mjs'
+
+export class FocusCheckError extends Error {
+  constructor(check) {
+    super(check?.reason || '输入焦点未确认，已暂停输入。')
+    this.name = 'FocusCheckError'
+    this.code = 'FOCUS_CHECK'
+    this.kind = check?.kind || 'unverified'
+  }
+}
 
 export function pointOnDisplay({ x, y, width, height }, nx, ny) {
   return { x: x + Math.round((width - 1) * nx / 1000), y: y + Math.round((height - 1) * ny / 1000) }
@@ -32,7 +42,7 @@ export async function capturePrimary(screen, capturer, driver) {
   return { id, bounds, scaleFactor, foreground, image: encodeFrame(source?.thumbnail), sample: visualSample(source.thumbnail), time: Date.now() }
 }
 
-export async function perform(action, frame, { driver, screen, panel, overlay, pointer, signal }) {
+export async function perform(action, frame, { driver, screen, panel, overlay, pointer, signal, verifyFocus, focusAnchor }) {
   const verify = () => {
     signal.throwIfAborted()
     if (screen.getPrimaryDisplay().id !== frame.id || Date.now() - frame.time > 20000 ||
@@ -43,6 +53,15 @@ export async function perform(action, frame, { driver, screen, panel, overlay, p
   if (['key', 'type'].includes(action.name) &&
       !driver.sameMonitor(frame.foreground, overlay.getNativeWindowHandle().readBigUInt64LE())) throw Error('Other display')
   const input = driver.forWindow(frame.foreground)
+  const entersText = action.name === 'type' || (action.name === 'key' && canonicalKey(action.key) === 'CTRL+V')
+  let focus = null
+  if (entersText && typeof verifyFocus === 'function') {
+    const check = await verifyFocus(action, frame, focusAnchor, signal)
+    signal.throwIfAborted()
+    if (!check?.ok) throw new FocusCheckError(check)
+    focus = check
+    verify()
+  }
   if (action.name === 'wait') return delay(action.ms, null, { signal })
   if (['click', 'move', 'scroll', 'drag'].includes(action.name)) {
     const target = (nx, ny) => {
@@ -91,4 +110,5 @@ export async function perform(action, frame, { driver, screen, panel, overlay, p
   else if (action.name === 'type') input.type(action.text, signal, verify)
   else throw Error('Unsupported action')
   await delay(420, null, { signal })
+  return focus ? { focus } : undefined
 }

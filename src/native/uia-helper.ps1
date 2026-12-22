@@ -23,6 +23,59 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
       Send-Response ([pscustomobject]@{ id = $id; ok = $true; pong = $true })
       continue
     }
+    if ($request.cmd -eq 'focus') {
+      # Read focus metadata only; never read or return field values.
+      $focused = [System.Windows.Automation.AutomationElement]::FocusedElement
+      if ($null -eq $focused) {
+        Send-Response ([pscustomobject]@{ id = $id; ok = $true; found = $false })
+        continue
+      }
+      $current = $focused.Current
+      $rect = $current.BoundingRectangle
+      $finite = ($rect.X -eq $rect.X) -and ($rect.Y -eq $rect.Y) -and ($rect.Width -eq $rect.Width) -and ($rect.Height -eq $rect.Height)
+      $isPassword = $false
+      try { $isPassword = [bool]$current.IsPassword } catch {}
+      $readOnly = $null
+      try {
+        $pattern = $null
+        if ($focused.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and $null -ne $pattern) {
+          $readOnly = [bool]$pattern.Current.IsReadOnly
+        }
+      } catch {}
+      $control = [pscustomobject]@{
+        type = ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
+        name = [string]$current.Name
+        automationId = [string]$current.AutomationId
+        x = if ($finite) { [int][Math]::Round($rect.X) } else { $null }
+        y = if ($finite) { [int][Math]::Round($rect.Y) } else { $null }
+        w = if ($finite) { [int][Math]::Round($rect.Width) } else { $null }
+        h = if ($finite) { [int][Math]::Round($rect.Height) } else { $null }
+        enabled = [bool]$current.IsEnabled
+        hasKeyboardFocus = [bool]$current.HasKeyboardFocus
+        isPassword = $isPassword
+        readOnly = $readOnly
+        offscreen = [bool]$current.IsOffscreen
+      }
+      Send-Response ([pscustomobject]@{ id = $id; ok = $true; found = $true; control = $control })
+      continue
+    }
+    if ($request.cmd -eq 'windows') {
+      $list = @()
+      foreach ($process in Get-Process) {
+        try {
+          if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle) {
+            $list += [pscustomobject]@{
+              handle = [int64]$process.MainWindowHandle
+              id = [int]$process.Id
+              exe = [string]$process.ProcessName
+              title = [string]$process.MainWindowTitle
+            }
+          }
+        } catch {}
+      }
+      Send-Response ([pscustomobject]@{ id = $id; ok = $true; windows = @($list) })
+      continue
+    }
     if ($request.cmd -ne 'snapshot') { throw 'unsupported command' }
 
     $hwnd = [IntPtr]([long]$request.hwnd)

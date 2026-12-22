@@ -50,3 +50,21 @@ test('aborting drag releases the mouse even if the target lost focus',async()=>{
   await assert.rejects(perform({name:'drag',x:500,y:500,toX:800,toY:100},frame,args))
   assert.equal(released,1)
 })
+
+test('verifies input focus before typing and never dispatches into a stale focus',async()=>{
+  const frame={id:5,bounds,foreground:123,time:Date.now()}
+  let typed=0
+  const checks=[]
+  const controller=new AbortController()
+  const args={screen,driver:{foreground:()=>123,sameMonitor:()=>true,forWindow:()=>({type:()=>{typed++}})},
+    panel:{getNativeWindowHandle:()=>Buffer.alloc(8),getBounds:()=>({x:1200,y:740,width:224,height:66})},
+    overlay:{getNativeWindowHandle:()=>Buffer.alloc(8)},
+    pointer:()=>{},signal:controller.signal,
+    focusAnchor:{x:500,y:500,bounds,scaleFactor:2},
+    verifyFocus:async (action,current,anchor)=>{checks.push({action:action.name,anchor});return {ok:false,kind:'mismatch',reason:'焦点仍在另一个输入框'}}}
+  await assert.rejects(perform({name:'type',text:'should not type'},frame,args),error=>error.code==='FOCUS_CHECK'&&error.kind==='mismatch')
+  assert.equal(typed,0)
+  assert.equal(checks.length,1)
+  assert.equal(checks[0].action,'type')
+  assert.equal(checks[0].anchor.x,500)
+})

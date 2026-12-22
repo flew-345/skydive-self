@@ -1,5 +1,7 @@
 # Skydive Self 0.5.3 开发交接
 
+> 最新版本（0.5.12）的详细状态、四大平面评估、已知限制与下一步计划见 [0.5.12 交接与优化计划](HANDOFF-0.5.12.md)。本文件保留 0.5.3 的原始交接内容。
+
 **接手后的第一项工作是复现“目标窗口正确，但输入焦点错误”。** 先用隔离窗口验证焦点判断，再碰真实应用。具体用例和验收标准见 [下一阶段计划](ROADMAP.md)。
 
 ## 当前基线
@@ -15,6 +17,22 @@
 两个历史报告描述当时的行为。0.5.3 已修改转写的用途和跨会话逻辑。此前参考了 [Freefall 的完成检查与定位设计](RELIABILITY-0.5.2.md#设计取舍)，本项目使用自己的 Windows UIA 和千问链路。
 
 **0.5.4 默认模型切换：** 主进程优先读取本机用户目录的 `qwen.workspace`（或环境变量 `SKYDIVE_QWEN_WORKSPACE_ID`），有北京业务空间 ID 时默认使用 `qwen3.8-omni-flash-realtime` 的业务空间绑定地址；没有业务空间配置时回退到 `qwen3.5-omni-plus-realtime` 的旧地址。可用 `qwen.model` 或 `SKYDIVE_QWEN_MODEL` 覆盖模型，便于回退。0.5.3 的真实测试数据仍是基于 `qwen3.5-omni-plus-realtime` 的历史基线。
+
+**0.5.5 任务清单与遥测：** `desktop_action` / `open_apps` 支持可选 `plan` 元数据（`goal`、`steps`、`active`、`done`）；`TaskLedger` 保存版本化清单并驱动右上角只读清单窗口。用户中途打断时，旧清单会作为背景上下文带入新连接，模型可修订后继续；新任务会重置清单。`TaskTelemetry` 把隐私安全的动作类/效果/停止码写入用户目录 `trace.jsonl`。真实场景的失败分类、证据模型和恢复策略仍是下一步。
+
+**0.5.6 观测与共享修复：** 清单窗口可拖动；纠正日志增加 `MULTIPLE_CALLS / INVALID_ACTION / LABEL_UNRESOLVED / INVALID_PARAMS / GROUNDING_BLOCKED / TARGET_REQUIRED / REPEATED_UNCHANGED` 等原因码；输入派发异常记录动作和异常摘要；连接中止区分 `USER_CANCEL / INTERRUPTED_BY_USER / APP_QUIT`。窗口内容保护默认关闭并可用 `SKYDIVE_CONTENT_PROTECTION=1` 开启，以解决腾讯会议看不到字幕悬浮层与虚拟光标的问题；关闭后模型截图可能看到自己的悬浮层，这是后续要单独处理的捕获隔离问题。
+
+**0.5.7 回归修复：** `finishReply` 增加任务账本完整性检查，`done` 在清单仍有未完成步骤时会被驳回；继承任务提示改为默认保留并合并旧步骤，只有用户明确取消或另起任务才替换。`SpeechGate` 在 busy 状态要求至少 5 个连续高阈值块（约 500ms），降低音乐/环境声/回音导致的误打断。API 错误现在记录 `api_error.code/message`；长任务第 8 步轮换后的错误下次可直接从 trace 看到服务端错误码。
+
+**0.5.8 清单持久化与 VAD 恢复：** 主进程只在清单完成、明确取消或明确更改时替换/清空 `TaskLedger`；未完成清单在用户插话、追加要求、模型轮换后仍保留。`TaskLedger.updatePlan` 默认合并旧未完成步骤并保留旧目标，只有检测到明确更改/取消词或新任务时才替换。`complete()` 不再向已追加音频的实时连接发送 semantic_vad 的 `session.update`（服务端会报 `turn_detection.silence_duration_ms cannot change after audio append`）；任务结束后下一次语音用新连接重新启用语义 VAD。**0.5.8 仍需真实测试清单持久化和长任务完成后的新语句行为。**
+
+**0.5.9 故障上下文与计划兼容：** `TaskTelemetry` 在 `end / correction / plan_invalid / api_error / input_failed / capture_failed / guard / complete` 事件里自动附带最近 8 条前序事件；纠错记录增加 `detail`，计划无效记录 `reason` 和 `planShape`，捕获失败记录异常摘要。`normalizePlan` 兼容对象步骤（`text/title/name/description`）、`completed/current`、目标别名和 JSON 字符串。真实日志显示 0.5.8 仍有大量 `GROUNDING_BLOCKED / LABEL_UNRESOLVED / TARGET_REQUIRED` 和 `plan_invalid`；地面/定位容错和清单为何被清空（如取消词命中）还需用新日志确认。
+
+**0.5.10 输入焦点校验：** `uia-helper.ps1` 增加只读 `focus` 命令（不读取字段值，只返回控件类型、位置、密码/只读/焦点状态）；`UiaBridge.verifyFocus` 在派发 `type`/`CTRL+V` 前检查焦点，带点击锚点时要求焦点控件包含落点，最多重试约 360ms；`perform` 在输入派发前抛出 `FOCUS_CHECK`，`QwenTurn` 收到后把原因返回模型并清掉重复动作保护，让模型重新点击目标输入框。UIA 定位增加具体阻断码并按 `SNAP_TYPES` 支持唯一列表项/菜单项标签定位。下一步仍需处理真实日志中的 `GROUNDING_BLOCKED` 策略级恢复和富证据。
+
+**0.5.11 恢复预算与焦点证据：** `perform` 在输入后返回 `focus` 校验结果，`QwenTurn` 把 `focusVerified/focusType` 放入工具结果并写入 `focus_verified` trace。纠错预算改为按失败动作签名（忽略 `plan` 元数据）分别计数：同一失败动作最多 3 次，但换目标/换动作/换参数会开启新的恢复尝试；总纠错上限 12 次。`correction` trace 增加 `total` 字段。真实桌面上的定位候选、隐藏菜单、托盘和结果语义证据仍是下一步。
+
+**0.5.12 窗口存在性与字幕遮挡：** `uia-helper` 增加只读 `windows` 命令，`UiaBridge.windows` 和 `QwenTurn.windowIssue` 对“关闭/退出某应用”检查目标窗口是否仍存在，对“打开/启动某应用”检查目标窗口是否出现；只记录 `window_check` 的匹配数量。字幕悬浮层背景降低不透明度、尺寸缩小；收到语音提交进入执行时主进程隐藏 overlay，显示点击/指针时隐藏字幕盒，避免遮挡操作目标或污染模型截图。仍需真实测试窗口标题匹配、隐藏托盘应用和字幕在会议共享中的表现。
 
 ## 从一条语音跟到执行结果
 

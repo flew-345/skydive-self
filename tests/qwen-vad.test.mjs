@@ -65,7 +65,7 @@ test('semantic VAD starts the turn, queues images until audio, and auto-replies 
   assert.deepEqual(state.completed, ['好的'])
 })
 
-test('a VAD tool call switches to manual for a fresh-screenshot follow-up, then returns to semantic VAD', async t => {
+test('a VAD tool call switches to manual for a fresh-screenshot follow-up and reconnects VAD for the next utterance', async t => {
   const { turn, event, ready, state } = setup(t)
   await ready()
   turn.image(frame)
@@ -84,12 +84,17 @@ test('a VAD tool call switches to manual for a fresh-screenshot follow-up, then 
   await event('input_audio_buffer.committed')
   assert.equal(turn.socket.sent.at(-1).type, 'response.create')
   await event('response.done', { response: { status: 'completed', output: [{ type: 'message', content: [{ text: '已点击' }] }] } })
-  assert.equal(turn.vadEnabled, true)
-  const vadUpdate = turn.socket.sent.filter(e => e.type === 'session.update').at(-1)
-  assert.equal(vadUpdate.session.turn_detection.type, 'semantic_vad')
+  assert.equal(turn.vadEnabled, false)
   assert.equal(state.completed.at(-1), '已点击')
   assert.equal(turn.phase, 'ready')
   assert.equal(turn.socket.sent.filter(e => e.type === 'response.create').length, 1)
+  const oldSocket = turn.socket
+  turn.resume()
+  assert.notEqual(turn.socket, oldSocket)
+  await turn.receive(JSON.stringify({ type: 'session.created' }))
+  await turn.receive(JSON.stringify({ type: 'session.updated' }))
+  assert.equal(turn.socket.sent[0].session.turn_detection.type, 'semantic_vad')
+  assert.equal(turn.vadEnabled, true)
 })
 
 test('partial and final transcription only warm preparation hooks and are never sent to the model as text', async t => {
@@ -157,7 +162,7 @@ test('full realtime queue rotates at a tool boundary, ignores retired socket, an
   await event('input_audio_buffer.committed')
   await event('response.done',{response:{output:[{type:'message',content:[{text:'已处理'}]}]}})
   assert.equal(turn.phase,'ready')
-  assert.equal(turn.vadEnabled,true)
+  assert.equal(turn.vadEnabled,false)
   assert.equal(state.stopped.length,0)
 })
 

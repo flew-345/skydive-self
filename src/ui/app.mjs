@@ -77,7 +77,8 @@ async function listen() {
       audio: chunk => sky.pcm(chunk),
       // Turn boundaries are detected by Qwen's semantic VAD. The local gate
       // only starts a turn and keeps a little pre-roll; it no longer commits.
-      finish: () => { sky.finish() }
+      finish: () => { sky.finish() },
+      busy: () => $('bar').dataset.mode === 'busy'
     })
     $('wave').style.setProperty('--level', '.14')
     worklet.port.onmessage = ({ data }) => {
