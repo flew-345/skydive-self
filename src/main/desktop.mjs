@@ -1,3 +1,4 @@
+import {validStroke,strokeSamples,checkStroke} from '../agent/stroke.mjs'
 import { visualSample } from '../agent/screen-effect.mjs'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -29,13 +30,18 @@ export async function capturePrimary(screen, capturer, driver) {
   const source = sources.find(src => src.display_id === String(id)) ??
     (sources.length === 1 && screen.getAllDisplays().length === 1 ? sources[0] : null)
   if (driver.foreground() !== foreground) throw Error('Focus changed')
-  return { id, bounds, scaleFactor, foreground, image: encodeFrame(source?.thumbnail), sample: visualSample(source.thumbnail), time: Date.now() }
+  const frame = { id, bounds, scaleFactor, foreground, image: encodeFrame(source?.thumbnail), sample: visualSample(source.thumbnail), time: Date.now() }
+  return Object.defineProperty(frame,'raw',{value:source.thumbnail})
 }
 
-export async function perform(action, frame, { driver, screen, panel, overlay, pointer, signal }) {
+export async function perform(action, frame, { driver, screen, panel, overlay, pointer, signal, refine, via, trace, proposal, interrupted, beforeClick }) {
   const verify = () => {
     signal.throwIfAborted()
-    if (screen.getPrimaryDisplay().id !== frame.id || Date.now() - frame.time > 20000 ||
+    if(interrupted?.()) throw Error('Speech interruption')
+    const display=screen.getPrimaryDisplay()
+    if ((frame.scaleFactor && display.scaleFactor !== frame.scaleFactor) ||
+        ['x','y','width','height'].some(key=>display.bounds[key]!==frame.bounds[key]) ||
+        display.id !== frame.id || Date.now() - frame.time > 20000 ||
         !frame.foreground || driver.foreground() !== frame.foreground ||
         BigInt(frame.foreground) === panel.getNativeWindowHandle().readBigUInt64LE()) throw Error('Stale target')
   }
@@ -44,14 +50,20 @@ export async function perform(action, frame, { driver, screen, panel, overlay, p
       !driver.sameMonitor(frame.foreground, overlay.getNativeWindowHandle().readBigUInt64LE())) throw Error('Other display')
   const input = driver.forWindow(frame.foreground)
   if (action.name === 'wait') return delay(action.ms, null, { signal })
-  if (['click', 'move', 'scroll', 'drag'].includes(action.name)) {
+  if (['click', 'move', 'scroll', 'drag', 'draw_path'].includes(action.name)) {
     const target = (nx, ny) => {
       const p = pointOnDisplay(frame.bounds, nx, ny)
       const b = panel.getBounds()
       if (p.x >= b.x && p.x < b.x+b.width && p.y >= b.y && p.y < b.y+b.height) throw Error('Control panel')
       return p
     }
-    const p = target(action.x ?? 500, action.y ?? 500)
+    let stroke
+    if(action.name==='draw_path'){
+      if(!validStroke(action.points))throw Error('Invalid stroke')
+      stroke=strokeSamples(action.points.map(([x,y])=>target(x,y)),action.smooth)
+      checkStroke(stroke,frame.bounds,panel.getBounds())
+    }
+    let p = stroke?.[0] ?? target(action.x ?? 500, action.y ?? 500)
     const dest = action.name === 'drag' ? target(action.toX, action.toY) : null
     const paint = (pos, click) => pointer({ x: pos.x - frame.bounds.x, y: pos.y - frame.bounds.y, click })
     const glide = async (start, end, steps) => {
@@ -68,23 +80,71 @@ export async function perform(action, frame, { driver, screen, panel, overlay, p
     await glide(start, p, 14)
     verify()
     if (action.name === 'click') {
+      if (refine) {
+        const planned = p
+        const record = (status,actual) => trace?.({status,via,model:[proposal?.x,proposal?.y],planned,final:p,actual,scale:frame.scaleFactor})
+        if (!['coordinates','partial','empty','unavailable'].includes(via)) await delay(130,null,{signal})
+        verify()
+        if(beforeClick)await beforeClick()
+        verify()
+        const next = await refine(p)
+        verify()
+        const b = panel.getBounds()
+        if (!next || !Number.isFinite(next.x+next.y) || (next.x>=b.x && next.x<b.x+b.width && next.y>=b.y && next.y<b.y+b.height)) {
+          record('uncertain')
+          throw Error('Uncertain target')
+        }
+        if (next.x!==p.x || next.y!==p.y) { p=next; input.move(p) }
+        if(beforeClick)await beforeClick()
+        verify()
+        const actual=screen.getCursorScreenPoint()
+        if (Math.hypot(actual.x-p.x,actual.y-p.y)>2) {
+          record('drift',actual)
+          throw Error('Uncertain target')
+        }
+        record('verified',actual)
+        verify()
+      }
       paint(p, true)
       input.click(action.button, action.count)
     }
     if (action.name === 'scroll') input.scroll(action.dx, action.dy)
-    if (dest) {
+    if (dest || stroke) {
+      if(stroke){
+        checkStroke(stroke,frame.bounds,panel.getBounds())
+        const actual=screen.getCursorScreenPoint()
+        if(Math.hypot(p.x-actual.x,p.y-actual.y)>2)throw Error('Uncertain target')
+        if(driver.contains && !stroke.every(q=>driver.contains(frame.foreground,q)))throw Error('Uncertain target')
+        verify()
+      }
       paint(p, true)
       const release = input.holdLeft()
+      let released=false
+      const releaseOnce=()=>{if(!released){release();released=true}}
       const abortDrag = () => {
-        try { release() } catch { /* Never throw inside an abort event. */ }
+        try { releaseOnce() } catch { /* Never throw inside an abort event. */ }
       }
       signal.addEventListener('abort', abortDrag, { once: true })
       try {
         await delay(85, null, { signal })
-        await glide(p, dest, 25)
+        if(stroke){
+          const box=panel.getBounds()
+          for(const pos of stroke.slice(1)){
+            await delay(8,null,{signal})
+            verify()
+            const actual=screen.getCursorScreenPoint()
+            if(Math.hypot(actual.x-p.x,actual.y-p.y)>3 || (driver.contains && !driver.contains(frame.foreground,pos)))
+              throw Error('Stroke interrupted')
+            const now=panel.getBounds()
+            if(now.x!==box.x || now.y!==box.y || box.width!==now.width || box.height!==now.height)throw Error('Control panel moved')
+            input.move(pos)
+            paint(pos,true)
+            p=pos
+          }
+        } else await glide(p, dest, 25)
       } finally {
         signal.removeEventListener('abort', abortDrag)
-        if (!signal.aborted) release()
+        releaseOnce()
       }
     }
   } else if (action.name === 'key') input.key(action.key)

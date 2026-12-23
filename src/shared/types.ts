@@ -2,6 +2,7 @@ export type Rect = { x: number; y: number; width: number; height: number }
 export type Action =
   | { name: 'move'; x: number; y: number }
   | { name: 'click'; x: number; y: number; button?: 'left' | 'right'; count?: number; target?: string }
+  | { name: 'draw_path'; points: [number,number][]; smooth?: boolean }
   | { name: 'drag'; x: number; y: number; toX: number; toY: number }
   | { name: 'scroll'; x?: number; y?: number; dx: number; dy: number }
   | { name: 'type'; text: string }

@@ -156,6 +156,19 @@ test('full realtime queue rotates at a tool boundary, ignores retired socket, an
   assert.equal(state.actions.length,9)
   await event('input_audio_buffer.committed')
   await event('response.done',{response:{output:[{type:'message',content:[{text:'已处理'}]}]}})
+  assert.equal(turn.phase,'committing')
+  assert.equal(state.completed.length,0)
+  await event('input_audio_buffer.committed')
+  await event('response.done',{response:{output:[{type:'function_call',name:'desktop_action',
+    call_id:'preview',arguments:JSON.stringify({action:'click',x:300,y:400,target:'预览'})}]}})
+  assert.equal(state.actions.length,10)
+  assert.equal(state.actions.at(-1).target,'预览')
+  for (let i=0;i<2;i++) {
+    await event('input_audio_buffer.committed')
+    await event('response.done',{response:{output:[{type:'function_call',name:'desktop_action',
+      call_id:'done'+i,arguments:JSON.stringify({action:'done',text:'已预览',evidence:'表单预览窗口已显示'})}]}})
+  }
+  assert.equal(state.actions.length,10)
   assert.equal(turn.phase,'ready')
   assert.equal(turn.vadEnabled,true)
   assert.equal(state.stopped.length,0)

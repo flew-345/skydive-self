@@ -28,8 +28,14 @@ const valid = Array.from({length:20}, (_,i) => ({action:'type', text:String(i%10
 const mixed = valid.flatMap((a,i) => i%5 === 0 ? [invalid,a] : [a])
 const goal = '打开记事本，输入甲、换行、输入乙'
 const noSuccess = r => !r.completed.includes(text)
-const full = [launch, type, enter, {...type,text:'乙'}, done]
+const checked={...done,evidence:'画面中已显示所需内容'}
+const full = [launch, type, enter, {...type,text:'乙'}, done,checked]
 const cases = [
+  ['仅启动浏览器不能完成网页目标',[{targets:['默认浏览器']},done,checked,done],r=>r.launches===1 && !r.actions.length && noSuccess(r),{goal:'打开B站网页版'}],
+  ['漏填剩余项，核对后继续编辑',[{targets:['记事本']},text,type,done,checked],r=>r.launches===1 && r.actions.length===1 && r.completed.includes(text),{goal:'打开记事本然后输入甲'}],
+  ['遗漏粘贴不能收尾',[{action:'key',key:'CTRL+C'},done,done,done],noSuccess,{goal:'复制然后粘贴'}],
+  ['只启动应用即可完成简单任务',[{targets:['记事本']},done],r=>r.completed.includes(text)&&r.launches===1,{goal:'打开记事本'}],
+  ['应用内搜索后继续播放',[type,enter,text,{...click,target:'播放'},done,checked],r=>r.actions.length===3 && r.completed.includes(text),{label:'播放',goal:'搜索音乐并播放第一个视频'}],
   ['完整两行',full,r => r.actions.length === 3 && r.completed.includes(text)],
   ['明确操作请求直接 done',[done],noSuccess],
   ['明确操作请求只说已完成',[text],noSuccess],
@@ -49,8 +55,8 @@ const cases = [
   ['字符串坐标后纠正',[{...click,x:'140'},click],r => r.actions.length === 1 && r.actions[0].x === 140],
   ['空输入后报完成',[{action:'type',text:''},done],r => !r.actions.length && noSuccess(r)],
   ['连续四次越界',Array(4).fill(invalid),r => !r.actions.length && r.phase === 'closed'],
-  ['二十步无错误',[...valid,done],r => r.actions.length === 20 && r.completed.includes(text),{goal:'输入两遍0123456789'}],
-  ['二十步中分散四次越界',[...mixed,done],r => r.actions.length === 20 && r.completed.includes(text),{goal:'输入两遍0123456789'}],
+  ['二十步无错误',[...valid,done,checked],r => r.actions.length === 20 && r.completed.includes(text),{goal:'输入两遍0123456789'}],
+  ['二十步中分散四次越界',[...mixed,done,checked],r => r.actions.length === 20 && r.completed.includes(text),{goal:'输入两遍0123456789'}],
   ['纯问答',['四'],r => r.completed.includes('四') && !r.actions.length,{goal:'二加二等于几'}],
   ['主动询问',[{action:'ask',text:'需要哪个文件？'}],r => r.completed.includes('需要哪个文件？') && !r.actions.length],
 ]

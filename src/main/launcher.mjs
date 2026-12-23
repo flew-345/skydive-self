@@ -30,7 +30,7 @@ const executable = {
   设置:['systemsettings.exe'], 'WPS Office':['wps.exe','wpscloudsvr.exe'], 照片:['photos.exe']
 }
 const forbidden = /卸载|移除|安装程序|命令提示符|终端|脚本宿主|注册表编辑器|计算机管理|管理员|uninstall|installer|powershell|terminal|cmd\.exe|regedit|command prompt|skydive self/i
-const browsers = /^(?:msedge|chrome|firefox|brave|opera|vivaldi|360se|360chrome|qqbrowser|lenovobrowser|browser)\.exe$/i
+export const browsers = /^(?:msedge|chrome|firefox|brave|opera|vivaldi|360se|360chrome|qqbrowser|lenovobrowser|browser)\.exe$/i
 
 export function lookupApp(query, apps) {
   const norm = clean(query)

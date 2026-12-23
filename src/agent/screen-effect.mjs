@@ -1,13 +1,26 @@
+import {strokeSamples} from './stroke.mjs'
 // Compare small BGRA thumbnails locally. Never send the thumbnails or retain a frame history.
 export function visualSample(image) {
   return image.resize?.({width:160,height:90,quality:'good'}).toBitmap()
 }
 
 export function screenEffect(before, after, action) {
+  if(action?.name==='draw_path' && before.foreground!==after.foreground)return 'unknown'
   if (before.foreground && after.foreground && before.foreground !== after.foreground) return 'changed'
   if (before.image === after.image) return 'unchanged'
   const a = before.sample, b = after.sample
   if (!a || !b || a.length !== b.length) return 'unknown'
+  if(action?.name==='draw_path' && action.points){
+    const path=strokeSamples(action.points.map(([x,y])=>({x:x*.159,y:y*.089})),action.smooth,1)
+    const touched=new Set()
+    for(const p of path)for(let dx=-1;dx<=1;dx++)for(let dy=-1;dy<=1;dy++){
+      const x=p.x+dx,y=p.y+dy
+      if(x<0||y<0||x>=160||y>=90)continue
+      const i=(y*160+x)*4
+      if(Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2])>=12)touched.add(i)
+    }
+    return touched.size>=2?'changed':'unchanged'
+  }
   let count = 0, near = 0
   const x = action?.x * 159 / 1000, y = action?.y * 89 / 1000
   for (let i=0; i<a.length; i+=4) {
