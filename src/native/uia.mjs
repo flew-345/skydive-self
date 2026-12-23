@@ -13,7 +13,8 @@ const SNAP_TYPES = new Set([
   'CheckBox', 'RadioButton', 'SplitButton', 'Slider', 'Spinner',
 ])
 
-const sensitive = /保存|另存|删除|移除|清空|清除|发送|提交|付款|支付|下单|购买|确认|同意|授权|关闭|退出|卸载|发布|save|delete|remove|send|submit|pay|buy|confirm|close|purchase|publish|allow|install/i
+export const isTrack = a => a.percent !== undefined || /进度|时间轴|滑块|音量条|seek|slider|timeline|playback position/i.test(a.target ?? '')
+export const sensitive = /保存|另存|删除|移除|清空|清除|发送|提交|付款|支付|下单|购买|确认|同意|授权|关闭|退出|卸载|发布|save|delete|remove|send|submit|pay|buy|confirm|close|purchase|publish|allow|install/i
 const blocked = reason => ({blocked:true, reason})
 function gap(node, point) {
   return Math.hypot(Math.max(node.x - point.x,0,point.x-node.x-node.w),
@@ -100,8 +101,26 @@ function centerAction(action, control, frame, screen, via) {
   return {action:{...action,x,y},via}
 }
 
+const tabTitle=s=>String(s??'').normalize('NFKC').replace(/\s+/g,' ').trim().toLowerCase()
+export function tabClosePoint(snapshot,action,frame,screen){
+  const refuse=()=>blocked('无法唯一确认标签页及其关闭按钮。请用 target 填“关闭标签页：标题中独有的连续文字”，有歧义先询问。')
+  const name=tabTitle(action.target).match(/^关闭标签页:\s*(.+)$/)?.[1]?.trim()
+  if(!name || name.length<2 || !snapshot?.ok || snapshot.truncated || action.count===2 || action.button==='right' || isTrack(action))return refuse()
+  const tabs=snapshot.nodes.filter(n=>n.type==='TabItem' && n.enabled && n.tabOwner)
+  const matches=tabs.filter(n=>tabTitle(n.name).includes(name))
+  if(tabs.length<2 || matches.length!==1)return refuse()
+  const tab=matches[0]
+  const buttons=snapshot.nodes.filter(n=>n.type==='Button' && n.enabled && n.tabOwner===tab.tabOwner &&
+    /^(关闭|关闭此标签页|关闭标签页|关闭选项卡|close|close tab)(?:\s*\(ctrl\+w\))?$/i.test(tabTitle(n.name)) &&
+    n.w>0 && n.h>0 && n.x>=tab.x-2 && n.y>=tab.y-2 &&
+    n.x+n.w<=tab.x+tab.w+2 && n.y+n.h<=tab.y+tab.h+2)
+  if(buttons.length!==1)return refuse()
+  const point=centerAction(action,buttons[0],frame,screen,'tab-close')
+  return {...point,title:tab.name,count:tabs.length}
+}
+
 export class UiaBridge {
-  constructor({ scriptPath, timeoutMs = 320 }) {
+  constructor({ scriptPath, timeoutMs = 580 }) {
     this.scriptPath = scriptPath
     this.timeoutMs = timeoutMs
     this.child = null
@@ -183,7 +202,7 @@ export class UiaBridge {
     this.request({ cmd: 'ping' }, 1500).catch(() => {})
   }
 
-  async snapshot(hwnd, { budgetMs = 220, timeoutMs = this.timeoutMs, fresh = false } = {}) {
+  async snapshot(hwnd, { budgetMs = 400, timeoutMs = this.timeoutMs, fresh = false } = {}) {
     if (hwnd == null) return null
     if (!fresh && this.cache && this.cache.hwnd === String(hwnd) && performance.now() - this.cache.at < 1800) return this.cache.snapshot
     const result = await this.request({ cmd: 'snapshot', hwnd: String(hwnd), budgetMs }, timeoutMs)
@@ -199,13 +218,22 @@ export class UiaBridge {
     if (result?.nodes?.length) this.cache = { hwnd: String(hwnd), at: performance.now(), snapshot: result }
   }
 
-  async groundClick(action, frame, screen) {
+  async tabs(frame){
+    return this.request({cmd:'snapshot',hwnd:String(frame.foreground),tabsOnly:true,budgetMs:750,maxDepth:24},1100)
+  }
+  async groundClick(action, frame, screen, refresh=false) {
     if (!action || action.name !== 'click') return action
     if (!frame?.bounds || !screen) return action
+    if (/^[×✕✖❌]\uFE0F?$/u.test(action.target?.trim() ?? '')) action = {...action,target:'关闭'}
     const labelOnly = action.x === undefined && action.y === undefined
-    const snapshot = await this.snapshot(frame.foreground, {fresh:labelOnly || sensitive.test(action.target ?? '')})
+    const snapshot = await this.snapshot(frame.foreground, {fresh:refresh || isTrack(action) || labelOnly || sensitive.test(action.target ?? '')})
     this.cache = null
-    const label = normalizeControlLabel(action.target)
+    let label = normalizeControlLabel(action.target)
+    if (label==='关闭' || label==='close') {
+      const closeNames = snapshot?.nodes?.filter(n=>n.enabled && n.type==='Button' && ['close','关闭'].includes(normalizeControlLabel(n.name))) ?? []
+      if (closeNames.length===1) label=normalizeControlLabel(closeNames[0].name)
+    }
+    if (labelOnly && isTrack(action)) return blocked('滑块需要坐标。')
     if (labelOnly) {
       // Never infer a missing axis or use prefix/nearest matching without a point.
       const refuse = () => blocked('没有找到唯一且可确认的按钮，请同时提供 x、y 两个数字坐标。')
@@ -221,6 +249,7 @@ export class UiaBridge {
     }
     const fallback = via => sensitive.test(label)
       ? blocked('没有确认目标按钮，请核对控件文字或用 ask 询问。') : {action,via}
+    if (isTrack(action) && sensitive.test(label)) return blocked('滑块目标与敏感控件冲突。')
     if (!snapshot?.nodes?.length) return fallback(snapshot ? 'empty' : 'unavailable')
     try {
       const dipPoint = {
@@ -231,6 +260,25 @@ export class UiaBridge {
       const scale = frame.scaleFactor || 1
       const near = snapshot.nodes.filter(n => INTERACTIVE.has(n.type) && n.w > 0 && n.h > 0 && gap(n,physical) <= 32*scale)
       const inside = near.filter(n => gap(n,physical) === 0)
+      const sliders = near.filter(n => n.type === 'Slider' && n.enabled !== false)
+      if (isTrack(action) || (label && sliders.some(n=>normalizeControlLabel(n.name)===label)) || (!label && sliders.length && action.button !== 'right')) {
+        if (inside.some(n=>sensitive.test(n.name)) || sliders.length > 1)
+          return blocked('目标与其他控件重叠，请重新定位。')
+        if (!sliders.length) {
+          if (near.some(n=>n.type==='Slider')) return blocked('滑块不可用。')
+          if (inside.length) return blocked('滑块位置与可交互控件重叠。')
+          return {action,via:'track-visual'}
+        }
+        const s = sliders[0]
+        if (action.button==='right' || action.count===2 || sensitive.test(s.name) || inside.some(n=>n!==s && n.type==='Button')) return blocked('滑块位置存在冲突。')
+        const horizontal = s.w >= s.h
+        const axis = horizontal ? physical.x-s.x : physical.y-s.y
+        const length = horizontal ? s.w : s.h
+        if (axis < 0 || axis >= length) return blocked('请重新定位到滑块范围内。')
+        const along = action.percent == null ? axis : (length-1)*(horizontal?action.percent:100-action.percent)/100
+        const node = horizontal ? {...s,x:s.x+along,w:0} : {...s,y:s.y+along,h:0}
+        return centerAction(action,node,frame,screen,'slider')
+      }
       let control
       if (label) {
         const candidates = snapshot.nodes.filter(n => INTERACTIVE.has(n.type) && gap(n,physical) <= 96*scale &&
@@ -261,6 +309,7 @@ export class UiaBridge {
         if (inside.some(n => sensitive.test(n.name)))
           return blocked('该按钮需要明确目标文字，请先核对标签。')
       }
+      if (control?.type === 'Slider') return blocked('请标明滑块或进度条并重新定位。')
       if (!control) return fallback(snapshot.truncated ? 'partial' : 'coordinates')
       return centerAction(action,control,frame,screen,label ? 'label' : 'nearby')
     } catch {

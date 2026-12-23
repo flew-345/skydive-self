@@ -15,6 +15,7 @@
     "dist:win": "electron-builder --config electron-builder.config.cjs --win nsis portable --x64"
   },
   "dependencies": {
+    "@techstark/opencv-js": "5.0.0-release.1",
     "koffi": "3.5.0",
     "ws": "^8.23.0"
   },

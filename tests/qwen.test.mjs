@@ -272,3 +272,37 @@ test('a label-only click uses a unique UIA resolution once and never executes an
     if(resolved)assert.equal(actions[0].x,50)
   }
 })
+
+test('final review never replays the last text and cancellation wins',async t=>{
+  const {start,event,turn,actions,stops}=fixture(t)
+  await start()
+  await event('conversation.item.input_audio_transcription.completed',{transcript:'输入甲然后保存'})
+  const reply=(id,args)=>event('response.done',{response:{output:[{...tool,call_id:id,arguments:JSON.stringify(args)}]}})
+  const type={action:'type',text:'甲'}
+  await reply('type',type)
+  await event('input_audio_buffer.committed')
+  await reply('premature',{action:'done'})
+  assert.equal(turn.phase,'committing')
+  await event('input_audio_buffer.committed')
+  await reply('duplicate',type)
+  assert.equal(actions.length,1)
+  assert.equal(stops.length,0)
+  turn.end()
+  await reply('late',{action:'key',key:'CTRL+S'})
+  assert.equal(actions.length,1)
+})
+test('review aborts on focus change and logs only counters and categories',async t=>{
+  const reports=[]
+  let n=0
+  const {start,event,turn,stops}=fixture(t,{report:r=>reports.push(r),launch:async()=>({ok:true,handle:1}),
+    capture:async()=>({image:'sample',foreground:++n>2?2:1,bounds:{width:500,height:400}})})
+  await start()
+  await event('conversation.item.input_audio_transcription.completed',{transcript:'打开记事本然后输入保密内容'})
+  await event('response.done',{response:{output:[{...tool,name:'open_apps',arguments:'{"targets":["记事本"]}'}]}})
+  await event('input_audio_buffer.committed')
+  await event('response.done',{response:{output:[]}})
+  assert.equal(turn.phase,'closed')
+  assert.match(stops[0],/窗口/)
+  assert.equal(reports[0].status,'focus')
+  assert.doesNotMatch(JSON.stringify(reports),/保密内容|记事本|sample/)
+})

@@ -94,6 +94,9 @@ export function createWindowsInputDriver(screen) {
   if (process.platform !== 'win32') throw Error('Win32 input is available on Windows only')
   const koffi = createRequire(import.meta.url)('koffi')
   const user32 = koffi.load('user32.dll')
+  // Win64 passes the two 32-bit coordinates of POINT in a single register.
+  const atPoint=user32.func('uintptr_t WindowFromPoint(uint64_t)')
+  const ancestor=user32.func('uintptr_t GetAncestor(uintptr_t, uint32_t)')
   const monitorForWindow = user32.func('uintptr_t MonitorFromWindow(uintptr_t, uint32_t)')
   const api = {
     foreground: user32.func('uintptr_t GetForegroundWindow()'),
@@ -102,6 +105,12 @@ export function createWindowsInputDriver(screen) {
   }
   return {
     foreground: api.foreground,
+    contains(handle,point) {
+      const {x,y}=screen.dipToScreenPoint(point)
+      const packed=(BigInt(y>>>0)<<32n)|BigInt(x>>>0)
+      const hit=atPoint(packed)
+      return !!hit && BigInt(ancestor(hit,2))===BigInt(handle)
+    },
     sameMonitor: (a, b) => monitorForWindow(a, 0) === monitorForWindow(b, 0),
     forWindow: (handle) => createInputDriver(api, handle, (point) => screen.dipToScreenPoint(point)),
   }

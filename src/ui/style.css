@@ -9,6 +9,7 @@ button:hover { color:white; background:#ffffff13 }
 button:focus-visible { outline:2px solid #a3baff }
 button:disabled { opacity:.45; cursor:default }
 svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round }
+#progress,#toggle { width:38px; border-radius:10px; font-size:12px; color:#92e6d1 }
 #mic { width:42px; height:42px; color:#0b2925; background:#71ebc4 }
 #mic:hover,#save:hover { filter:brightness(1.1) }
 #mic svg { width:22px; height:22px }
@@ -21,17 +22,23 @@ i:nth-child(3) { height:26px }
 [data-mode="busy"] #mic { background:#b9d6ff; color:#132d50 }
 [data-mode="starting"] #mic { background:#ffe0d6; color:#7b3320 }
 [data-mode="starting"] #stop { display:block; height:14px; width:14px; background:currentColor; border-radius:4px }
-form { padding:14px 19px 17px; height:234px; border-radius:21px }
+form { padding:14px 19px 17px; height:430px; border-radius:21px }
 header { display:flex; gap:10px; align-items:center; font-size:17px; font-weight:600; margin-bottom:17px; -webkit-app-region:drag }
 header>svg { color:#71ebc4; width:24px; height:24px; stroke-width:2.35 }
 header button { margin-left:auto; margin-right:-6px }
 label { display:flex; align-items:baseline; gap:10px; font-size:14px; font-weight:600 }
 label span,p,#back { color:#acb5c6; font-size:12px; font-weight:400 }
-input { display:block; width:100%; background:#0e111a; border:1px solid #3e4554; border-radius:10px; padding:9px 12px; margin:8px 0; height:39px; outline:none }
-input:focus { border-color:#71ebc4 }
+select { -webkit-app-region:no-drag; font:inherit; color-scheme:dark }
+select,input { display:block; width:100%; background:#0e111a; border:1px solid #3e4554; border-radius:10px; padding:9px 12px; margin:8px 0; height:39px; outline:none }
+select:focus,input:focus { border-color:#71ebc4 }
 p { margin:0; height:35px; line-height:16px }
 p.error { color:#ffb4a1 }
+#journal { display:flex; align-items:center; justify-content:space-between; height:44px }
+#journal label { align-items:center; font-size:13px; gap:7px; cursor:pointer }
+#recordDialogue { width:16px; height:16px; padding:0; margin:0; accent-color:#71ebc4 }
+#viewDialogue { width:76px; font-size:13px; color:#92e6d1; border-radius:10px }
 footer { display:flex; gap:8px; margin-top:5px }
 footer button { border-radius:10px; height:37px }
+#logs { width:76px; margin-right:auto; color:#92e6d1; font-size:13px }
 #back { width:70px; font-size:14px }
 #save { flex:1; color:#0d2825; background:#71ebc4; font-weight:600 }

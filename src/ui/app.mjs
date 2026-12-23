@@ -5,27 +5,61 @@ const labels = {
   idle: ['点击说话', '开启连续对话'],
   starting: ['准备中', '取消'],
   listening: ['正在听', '结束连续对话 (Esc)'],
-  busy: ['处理中', '可以直接说话打断，点击结束对话 (Esc)']
+  busy: ['处理中', '说“停一下”暂停，说“小助手，补充一下…”补充条件。Esc 停止']
 }
-let stream, context, worklet, epoch = 0
+let stream, context, worklet, gate, epoch = 0
+$('viewDialogue').onclick=()=>sky.viewDialogue()
+$('recordDialogue').onchange=async()=>{
+  const box=$('recordDialogue'),value=box.checked
+  box.disabled=true
+  try{
+    if(!await sky.recordDialogue(value))throw Error()
+    $('hint').textContent=value?'仅本机明文保存，可能包含隐私。':'已停止记录，已有对话文件保留。'
+  }catch{
+    box.checked=!value
+    $('hint').textContent='对话记录设置保存失败。'
+  }finally{box.disabled=false}
+}
+$('logs').onclick=()=>sky.logs()
+$('progress').onclick=()=>sky.control('status')
+$('toggle').onclick=()=>sky.control($('toggle').dataset.command)
+sky.onTask(({running,saved})=>{
+  $('progress').disabled=!saved && !running
+  $('toggle').disabled=!saved && !running
+  $('toggle').dataset.command=running?'pause':'resume'
+  $('toggle').textContent=running?'暂停':'继续'
+})
 function state(mode) {
   $('bar').dataset.mode = mode
   $('state').textContent = labels[mode][0]
   $('mic').title = labels[mode][1]
   $('mic').setAttribute('aria-label', labels[mode][1])
   $('key').disabled = mode !== 'idle'
+
 }
 state('idle')
 const hint = '密钥在本机加密保存。开启后语音和主屏画面将发给千问。'
-sky.onPanel(({ open, saved }) => {
+function refreshModel(){
+  const flash=$('model').value==='qwen3.8-omni-flash-realtime'
+  $('workspace').required=flash
+  $('workspaceBadge').textContent=flash?'3.8 必填 · 百炼控制台右上角查看':'3.5 可留空 · 保留可供规划模型使用'
+}
+$('model').onchange=refreshModel
+sky.onPanel(({ open, saved, recording, model, workspace, override, effective }) => {
+  $('model').value=model
+  $('workspace').value=workspace||''
+  $('route').textContent=override?'环境优先 · '+effective:''
+  $('token').required=!saved
+  $('token').placeholder=saved?'已保存，留空沿用原密钥':'sk-…'
+  refreshModel()
+  $('recordDialogue').checked=!!recording
   $('bar').hidden = open
   $('setup').hidden = !open
   $('back').hidden = !saved
   $('token').value = ''
   $('hint').className = ''
   $('hint').textContent = saved ? '密钥已保存。输入新密钥并保存后才会替换。' : hint
-  $('save').textContent = saved ? '更换密钥' : '保存密钥'
-  if (open) $('token').focus()
+  if(open)$(saved?'model':'token').focus()
 })
 for (const button of document.querySelectorAll('.close')) button.onclick = () => sky.close()
 $('key').onclick = () => sky.settings(true)
@@ -33,12 +67,13 @@ $('back').onclick = () => sky.settings(false)
 $('setup').onsubmit = async event => {
   event.preventDefault()
   $('save').disabled = true
-  const saved = await sky.save($('token').value).catch(() => false)
-  $('save').disabled = false
-  if (!saved) {
-    $('hint').className = 'error'
-    $('hint').textContent = '保存失败，请检查是否为完整的 sk- 密钥。'
-    $('token').focus()
+  const result=await sky.save({key:$('token').value,model:$('model').value,workspace:$('workspace').value}).catch(()=>null)
+  $('save').disabled=false
+  if(!result?.ok){
+    const errors={key:'请输入完整的 sk- 密钥。',workspace:'请填写业务空间 ID，请勿在此粘贴密钥或网址。',required:'3.8 Flash 需要北京业务空间 ID。'}
+    $('hint').className='error'
+    $('hint').textContent=errors[result?.error]||'未能保存设置，请重试。'
+    $(result?.error==='key'?'token':'workspace').focus()
   }
 }
 function release() {
@@ -53,8 +88,8 @@ function stop(reason) {
   release()
   sky.stop(reason)
 }
-sky.onReady(() => { if (stream) state('listening') })
-sky.onProcessing(() => { if (stream) state('busy') })
+sky.onReady(() => { if (stream) { gate?.reset(); state('listening') } })
+sky.onProcessing(() => { if (stream) { gate?.reset(); state('busy') } })
 async function listen() {
   const id = ++epoch
   state('starting')
@@ -72,11 +107,11 @@ async function listen() {
     if (epoch !== id) return
     worklet = new AudioWorkletNode(context, 'skydive-pcm16-16k')
     context.createMediaStreamSource(media).connect(worklet).connect(context.destination)
-    const gate = new SpeechGate({
-      begin: () => { state('listening'); sky.begin() },
+    gate = new SpeechGate({
+      busy: ()=>$('bar').dataset.mode==='busy',
+      begin: () => { sky.begin() },
       audio: chunk => sky.pcm(chunk),
-      // Turn boundaries are detected by Qwen's semantic VAD. The local gate
-      // only starts a turn and keeps a little pre-roll; it no longer commits.
+      // Commit a full instruction only after the local silence interval.
       finish: () => { sky.finish() }
     })
     $('wave').style.setProperty('--level', '.14')

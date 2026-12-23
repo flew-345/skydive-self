@@ -1,8 +1,9 @@
 import { canonicalKey } from './action-validator.mjs'
 
 const ACTION_FIELDS = Object.freeze({
+  draw_path: ['action','points','smooth'],
   drag: ['action', 'x', 'y', 'toX', 'toY'],
-  click: ['action', 'x', 'y', 'button', 'count', 'target'],
+  click: ['action', 'x', 'y', 'button', 'count', 'target', 'percent','icon'],
   scroll: ['action', 'x', 'y', 'dx', 'dy'],
   type: ['action', 'text'],
   key: ['action', 'key'],
@@ -21,9 +22,18 @@ export function normalizeModelAction(raw) {
   if (['move', 'click', 'drag', 'scroll'].includes(raw.action) && Array.isArray(raw.x) && raw.x.length === 2 && raw.y == null) {
     raw = { ...raw, x: raw.x[0], y: raw.x[1] }
   }
+  raw={...raw}
+  if(raw.action==='drag' && Array.isArray(raw.toX) && raw.toX.length===2 && raw.toY==null)
+    [raw.toX,raw.toY]=raw.toX
+  // Convert decimal scalars only. Never infer units, fill gaps or clamp.
+  for(const field of ['x','y','toX','toY','dx','dy','count','percent','ms']){
+    const v=raw[field]
+    if(typeof v==='string' && /^-?\d{1,6}(?:\.\d{1,8})?$/.test(v.trim()))raw[field]=Number(v)
+  }
   switch (raw.action) {
+    case 'draw_path': return {ok:true,action:{name:'draw_path',points:raw.points,smooth:raw.smooth??false}}
     case 'drag': return { ok: true, action: { name: 'drag', x: raw.x, y: raw.y, toX: raw.toX, toY: raw.toY } }
-    case 'click': return { ok: true, action: { name: 'click', x: raw.x, y: raw.y, button: raw.button, count: raw.count, target: raw.target } }
+    case 'click': return { ok: true, action: { name: 'click', x: raw.x, y: raw.y, button: raw.button, count: raw.count, target: raw.target, ...(raw.icon===undefined?{}:{icon:raw.icon}), ...(raw.percent === undefined ? {} : {percent:raw.percent}) } }
     case 'scroll': return { ok: true, action: { name: 'scroll', x: raw.x, y: raw.y, dx: raw.dx ?? 0, dy: raw.dy ?? 0 } }
     case 'type': return { ok: true, action: { name: 'type', text: raw.text } }
     case 'key': return { ok: true, action: { name: 'key', key: canonicalKey(raw.key) } }
