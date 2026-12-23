@@ -1,4 +1,5 @@
 import { SpeechGate } from '../agent/speech-gate.mjs'
+import { MODEL_FLASH, MODEL_LABELS, normalizeModel } from '../agent/model-config.mjs'
 
 const $ = id => document.getElementById(id)
 const labels = {
@@ -14,31 +15,71 @@ function state(mode) {
   $('mic').title = labels[mode][1]
   $('mic').setAttribute('aria-label', labels[mode][1])
   $('key').disabled = mode !== 'idle'
+  $('modelBadge').disabled = mode !== 'idle'
 }
 state('idle')
-const hint = '密钥在本机加密保存。开启后语音和主屏画面将发给千问。'
-sky.onPanel(({ open, saved }) => {
+const hint = '业务空间 ID 在百炼控制台右上角或「业务空间管理」查看；密钥仅在本机加密保存。'
+function showModel(model, overridden = false) {
+  const label = MODEL_LABELS[normalizeModel(model)] ?? '自定义'
+  $('modelBadge').textContent = label
+  $('modelBadge').title = overridden ? '模型受环境变量覆盖，点击查看设置' : '模型设置'
+  $('modelBadge').setAttribute('aria-label', '模型设置：' + label)
+}
+function updateModelFields() {
+  const flash = $('model').value === MODEL_FLASH
+  $('workspace').required = flash
+  $('workspace').disabled = !flash
+  $('workspaceBadge').textContent = flash ? '3.8 Flash 必填' : '3.5 Plus 不需要'
+}
+sky.onPanel(panel => {
+  const { open, saved, envOverride } = panel
   $('bar').hidden = open
   $('setup').hidden = !open
   $('back').hidden = !saved
   $('token').value = ''
+  $('token').required = !saved
   $('hint').className = ''
-  $('hint').textContent = saved ? '密钥已保存。输入新密钥并保存后才会替换。' : hint
-  $('save').textContent = saved ? '更换密钥' : '保存密钥'
-  if (open) $('token').focus()
+  showModel(panel.effectiveModel, Boolean(envOverride))
+  $('save').textContent = saved ? '保存设置' : '保存配置'
+  if (!open) return
+  $('model').value = normalizeModel(panel.model) || MODEL_FLASH
+  $('workspace').value = panel.workspaceId ?? ''
+  updateModelFields()
+  if (envOverride) $('hint').textContent = '当前模型由环境变量覆盖；界面保存会在移除覆盖后生效。'
+  else $('hint').textContent = saved ? '已保存。API Key 留空则保留原密钥。' : hint
+  const first = $('model').value === MODEL_FLASH ? $('workspace') : $('token')
+  first.focus()
 })
 for (const button of document.querySelectorAll('.close')) button.onclick = () => sky.close()
 $('key').onclick = () => sky.settings(true)
+$('modelBadge').onclick = () => sky.settings(true)
 $('back').onclick = () => sky.settings(false)
+$('model').onchange = () => {
+  updateModelFields()
+  if ($('model').value === MODEL_FLASH) $('workspace').focus()
+}
 $('setup').onsubmit = async event => {
   event.preventDefault()
   $('save').disabled = true
-  const saved = await sky.save($('token').value).catch(() => false)
+  const result = await sky.save({
+    key: $('token').value,
+    model: $('model').value,
+    workspace: $('workspace').value,
+  }).catch(() => null)
   $('save').disabled = false
-  if (!saved) {
+  if (!result?.ok) {
+    const messages = {
+      key_invalid: '保存失败，请填写完整的 sk- API Key。',
+      workspace_required: '使用 3.8 Flash 前，请填写北京业务空间 ID。',
+      workspace_invalid: '业务空间 ID 格式不正确，应类似 llm-… 或 ws-…。',
+      model_invalid: '请选择支持的模型。',
+      save_failed: '保存失败，请检查本机加密存储后重试。',
+    }
     $('hint').className = 'error'
-    $('hint').textContent = '保存失败，请检查是否为完整的 sk- 密钥。'
-    $('token').focus()
+    $('hint').textContent = messages[result?.error] ?? messages.save_failed
+    if (result?.error?.startsWith('workspace')) $('workspace').focus()
+    else if (result?.error === 'key_invalid') $('token').focus()
+    else $('model').focus()
   }
 }
 function release() {

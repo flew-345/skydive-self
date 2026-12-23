@@ -40,7 +40,7 @@ registerHooks({ resolve(specifier, context, next) {
   if (specifier !== 'ws') return next(specifier, context)
   const code = `import { EventEmitter } from 'node:events'
     export class WebSocket extends EventEmitter {
-      constructor() { super(); this.audio = 0; this.vad = false; this.event('session.created') }
+      constructor(url) { super(); this.url=url; globalThis.testSockets??=[]; globalThis.testSockets.push(url); this.audio = 0; this.vad = false; this.event('session.created') }
       event(type,data={}) { setTimeout(()=>this.emit('message',JSON.stringify({type,...data})),15) }
       send(raw) {
         const e=JSON.parse(raw)
@@ -62,7 +62,7 @@ registerHooks({ resolve(specifier, context, next) {
 }})
 desktopCapturer.getSources = async () => [{ display_id: String((await import('electron')).screen.getPrimaryDisplay().id),
   thumbnail: nativeImage.createFromBitmap(Buffer.alloc(100*100*4,255), {width:100,height:100}) }]
-app.on('web-contents-created', (_,wc) => wc.on('console-message',details => {if(details.level==='error')console.log('renderer',details.message)}))
+app.on('web-contents-created', (_,wc) => wc.on('console-message',details => {if(details.level==='error')console.log('renderer',details.message,details.sourceId,details.lineNumber)}))
 const until = async (fn, label) => {
   for (let i=0;i<75;i++) { if(await fn())return; await delay(80) }
   throw Error('Timeout: '+label)
@@ -93,9 +93,22 @@ try {
   console.log('UI images',temp)
   await until(()=>js('!document.querySelector("#setup").hidden'),'render')
   await shot('setup')
+  assert.equal(await js('document.querySelector("#model").value'),'qwen3.8-omni-flash-realtime')
+  assert.equal(await js('document.querySelector("#workspace").required && !document.querySelector("#workspace").disabled'),true)
   await js('document.querySelector("#token").value="sk-dummy-dummy-12345";document.querySelector("#save").click()')
+  await until(()=>js('document.querySelector("#hint").className==="error" && !document.querySelector("#setup").hidden'),'workspace required')
+  assert.match(await js('document.querySelector("#hint").textContent'),/业务空间/)
+  assert(!fs.existsSync(path.join(temp,'qwen.key')))
+  assert(!fs.existsSync(path.join(temp,'qwen.model')))
+  await js('document.querySelector("#workspace").value="bad workspace";document.querySelector("#save").click()')
+  await until(()=>js('document.querySelector("#hint").textContent.includes("格式")'),'workspace invalid')
+  assert(!fs.existsSync(path.join(temp,'qwen.key')))
+  await js('document.querySelector("#workspace").value="ws-demo-12345";document.querySelector("#save").click()')
   await until(()=>js('!document.querySelector("#bar").hidden'),'save')
   assert(!fs.readFileSync(path.join(temp,'qwen.key')).includes('sk-dummy'))
+  assert.equal(fs.readFileSync(path.join(temp,'qwen.model'),'utf8'),'qwen3.8-omni-flash-realtime')
+  assert.equal(fs.readFileSync(path.join(temp,'qwen.workspace'),'utf8'),'ws-demo-12345')
+  assert.equal(await js('document.querySelector("#modelBadge").textContent'),'3.8 Flash')
   await shot('bar')
   assert.equal(panel.isFocused(), false)
   console.log('Compact bounds',panel.getBounds(),'focus',panel.isFocused(), 'overlay',overlay.getBounds())
@@ -103,6 +116,7 @@ try {
   await delay(2200)
   console.log('Microphone',await js('document.querySelector("#bar").dataset.mode'),audio,'status',await text())
   assert(audio>1)
+  assert(globalThis.testSockets.at(-1).startsWith('wss://ws-demo-12345.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime?model=qwen3.8-omni-flash-realtime'))
   await until(async()=>await text()==='已收到语音。','captions')
   assert(globalShortcut.isRegistered('Escape'))
   assert.equal(await js('document.querySelector("#bar").dataset.mode'),'listening')
@@ -124,7 +138,33 @@ try {
   await js('document.querySelector("#key").click()')
   await until(()=>js('!document.querySelector("#setup").hidden'),'key settings')
   assert.equal(await js('document.querySelector("#token").value'),'')
-  for (let n=0; n<4; n++) {
+  assert.equal(await js('document.querySelector("#model").value'),'qwen3.8-omni-flash-realtime')
+  assert.equal(await js('document.querySelector("#workspace").value'),'ws-demo-12345')
+  assert.equal(await js('document.querySelector("#token").required'),false)
+  await js('document.querySelector("#model").value="qwen3.5-omni-plus-realtime";document.querySelector("#model").dispatchEvent(new Event("change",{bubbles:true}))')
+  assert.equal(await js('document.querySelector("#workspace").disabled && !document.querySelector("#workspace").required'),true)
+  await shot('setup-plus')
+  await js('document.querySelector("#save").click()')
+  await until(()=>js('!document.querySelector("#bar").hidden'),'switch plus')
+  assert.equal(fs.readFileSync(path.join(temp,'qwen.model'),'utf8'),'qwen3.5-omni-plus-realtime')
+  assert.equal(fs.readFileSync(path.join(temp,'qwen.workspace'),'utf8'),'ws-demo-12345')
+  assert.deepEqual(fs.readFileSync(path.join(temp,'qwen.key')),encrypted)
+  assert.equal(await js('document.querySelector("#modelBadge").textContent'),'3.5 Plus')
+  await js('document.querySelector("#modelBadge").click()')
+  await until(()=>js('!document.querySelector("#setup").hidden'),'badge opens model settings')
+  assert.equal(await js('document.querySelector("#model").value'),'qwen3.5-omni-plus-realtime')
+  assert.equal(await js('document.querySelector("#workspace").value'),'ws-demo-12345')
+  await js('document.querySelector("#model").value="qwen3.8-omni-flash-realtime";document.querySelector("#model").dispatchEvent(new Event("change",{bubbles:true}))')
+  assert.equal(await js('document.querySelector("#workspace").required && !document.querySelector("#workspace").disabled'),true)
+  await js('document.querySelector("#workspace").value="";document.querySelector("#save").click()')
+  await until(()=>js('document.querySelector("#hint").className==="error" && !document.querySelector("#setup").hidden'),'flash workspace required again')
+  assert.equal(fs.readFileSync(path.join(temp,'qwen.model'),'utf8'),'qwen3.5-omni-plus-realtime')
+  assert.equal(fs.readFileSync(path.join(temp,'qwen.workspace'),'utf8'),'ws-demo-12345')
+  await js('document.querySelector("#workspace").value="ws-demo-12345";document.querySelector("#save").click()')
+  await until(()=>js('!document.querySelector("#bar").hidden'),'switch back flash')
+  assert.equal(fs.readFileSync(path.join(temp,'qwen.model'),'utf8'),'qwen3.8-omni-flash-realtime')
+  assert.equal(await js('document.querySelector("#modelBadge").textContent'),'3.8 Flash')
+  for (let n=0; n<3; n++) {
     await js('document.querySelector("#back").click()')
     await until(()=>js('!document.querySelector("#bar").hidden'),'dismiss')
     assert.equal(panel.isFocused(), false)

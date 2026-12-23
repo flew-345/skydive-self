@@ -8,9 +8,10 @@ import { normalizeModelAction } from '../agent/model-action.mjs'
 import { ALLOWED_KEYS, validateAction } from '../agent/action-validator.mjs'
 import { windowGoals, matchesWindow } from '../agent/window-goals.mjs'
 import { TaskLedger, planShape, MAX_PLAN_STEPS } from '../agent/task-ledger.mjs'
+import { MODEL_FLASH, MODEL_PLUS } from '../agent/model-config.mjs'
 
-const LEGACY_MODEL = 'qwen3.5-omni-plus-realtime'
-const PREFERRED_MODEL = 'qwen3.8-omni-flash-realtime'
+const LEGACY_MODEL = MODEL_PLUS
+const PREFERRED_MODEL = MODEL_FLASH
 const DEFAULT_REGION = 'cn-beijing'
 export function qwenEndpoint({ model = LEGACY_MODEL, workspaceId = '', region = DEFAULT_REGION } = {}) {
   const selected = String(model || (workspaceId ? PREFERRED_MODEL : LEGACY_MODEL)).trim()

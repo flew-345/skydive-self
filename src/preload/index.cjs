@@ -8,7 +8,7 @@ if (process.argv.includes('--skydive-overlay')) {
   contextBridge.exposeInMainWorld('sky', {
     close: () => ipcRenderer.send('close'),
     settings: open => ipcRenderer.send('settings', open),
-    save: key => ipcRenderer.invoke('save', key),
+    save: settings => ipcRenderer.invoke('save', settings),
     start: () => ipcRenderer.invoke('start'),
     begin: () => ipcRenderer.send('begin'),
     onReady: on('listening'),

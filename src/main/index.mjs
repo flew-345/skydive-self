@@ -11,6 +11,7 @@ import { observationHooks } from './observation-tools.mjs'
 import { perform } from './desktop.mjs'
 import { TaskLedger } from '../agent/task-ledger.mjs'
 import { TaskTelemetry } from '../agent/task-telemetry.mjs'
+import { MODEL_FLASH, defaultSettingsSelection, normalizeModel, normalizeWorkspace, resolveQwenConfig } from '../agent/model-config.mjs'
 
 let panel, overlay, checklist, driver, launchApp, grounder, keyPath, turn, controller, hideTimer
 let taskLedger, telemetry
@@ -57,20 +58,36 @@ async function readKey() {
 function readSetting(name) {
   try { return fs.readFileSync(path.join(app.getPath('userData'), name), 'utf8').trim() } catch { return '' }
 }
+function writeSetting(name, value) {
+  const file = path.join(app.getPath('userData'), name)
+  fs.writeFileSync(file + '.new', value, 'utf8')
+  fs.renameSync(file + '.new', file)
+}
 function qwenConfig() {
-  const rawWorkspace = (process.env.SKYDIVE_QWEN_WORKSPACE_ID || readSetting('qwen.workspace')).trim()
-  const workspaceId = /^[A-Za-z0-9][A-Za-z0-9-]{2,64}$/.test(rawWorkspace) ? rawWorkspace : ''
-  const requested = (process.env.SKYDIVE_QWEN_MODEL || readSetting('qwen.model')).trim()
-  const model = workspaceId
-    ? (/^[A-Za-z0-9._-]{3,80}$/.test(requested) ? requested : 'qwen3.8-omni-flash-realtime')
-    : 'qwen3.5-omni-plus-realtime'
-  return { model, workspaceId }
+  return resolveQwenConfig({
+    storedModel: readSetting('qwen.model'),
+    storedWorkspace: readSetting('qwen.workspace'),
+    envModel: process.env.SKYDIVE_QWEN_MODEL,
+    envWorkspace: process.env.SKYDIVE_QWEN_WORKSPACE_ID,
+  })
+}
+function panelPayload(open) {
+  const storedModel = readSetting('qwen.model')
+  const storedWorkspace = readSetting('qwen.workspace')
+  const effective = qwenConfig()
+  return {
+    open, saved: hasKey,
+    model: defaultSettingsSelection({ storedModel, storedWorkspace, hasKey }),
+    workspaceId: normalizeWorkspace(storedWorkspace),
+    effectiveModel: effective.model,
+    envOverride: Boolean((process.env.SKYDIVE_QWEN_MODEL ?? '').trim() || normalizeWorkspace(process.env.SKYDIVE_QWEN_WORKSPACE_ID)),
+  }
 }
 
 function layout(open, reset = false) {
   const area = screen.getPrimaryDisplay().workArea
-  const width = open ? 348 : 224
-  const height = open ? 244 : 66
+  const width = open ? 360 : 284
+  const height = open ? 350 : 66
   const rect = panel.getBounds()
   const right = reset ? area.x + area.width - 20 : rect.x + rect.width
   const bottom = reset ? area.y + area.height - 18 : rect.y + rect.height
@@ -83,7 +100,7 @@ function layout(open, reset = false) {
   panel.setBounds({ x, y, width, height })
   if (open) { panel.show(); panel.focus() }
   else panel.showInactive()
-  send(panel, 'panel', { open, saved: hasKey })
+  send(panel, 'panel', panelPayload(open))
 }
 
 function display(data, ms = 0) {
@@ -268,20 +285,40 @@ function registerActions() {
   ipcMain.on('settings', (event, open) => {
     if (trusted(event) && !activeKey) layout(Boolean(open) || !hasKey)
   })
-  ipcMain.handle('save', async (event, value) => {
-    if (!trusted(event) || activeKey || !expanded || typeof value !== 'string') return false
-    const key = value.trim()
-    if (!/^sk-[a-zA-Z0-9._-]{8,512}$/.test(key)) return false
+  ipcMain.handle('save', async (event, input) => {
+    if (!trusted(event) || activeKey || !expanded || !input || typeof input !== 'object' || Array.isArray(input))
+      return { ok: false, error: 'save_failed' }
+    const key = typeof input.key === 'string' ? input.key.trim() : ''
+    const model = normalizeModel(input.model)
+    if (!model) return { ok: false, error: 'model_invalid' }
+    const rawWorkspace = typeof input.workspace === 'string' ? input.workspace.trim() : ''
+    const workspace = normalizeWorkspace(rawWorkspace)
+    if (model === MODEL_FLASH) {
+      if (!rawWorkspace) return { ok: false, error: 'workspace_required' }
+      if (!workspace) return { ok: false, error: 'workspace_invalid' }
+    }
+    if (!key && !hasKey) return { ok: false, error: 'key_invalid' }
+    if (key && !/^sk-[a-zA-Z0-9._-]{8,512}$/.test(key)) return { ok: false, error: 'key_invalid' }
+    let encrypted = null
+    if (key) {
+      try {
+        if (!await safeStorage.isAsyncEncryptionAvailable()) throw Error()
+        encrypted = await safeStorage.encryptStringAsync(key)
+      } catch { return { ok: false, error: 'save_failed' } }
+    }
+    if (quitting || !trusted(event) || !expanded || activeKey) return { ok: false, error: 'save_failed' }
     try {
-      if (!await safeStorage.isAsyncEncryptionAvailable()) throw Error()
-      const encrypted = await safeStorage.encryptStringAsync(key)
-      if (quitting || !trusted(event) || !expanded || activeKey) return false
-      fs.writeFileSync(keyPath + '.new', encrypted)
-      fs.renameSync(keyPath + '.new', keyPath)
+      if (encrypted) {
+        fs.writeFileSync(keyPath + '.new', encrypted)
+        fs.renameSync(keyPath + '.new', keyPath)
+      }
+      writeSetting('qwen.model', model)
+      if (workspace) writeSetting('qwen.workspace', workspace)
+      else fs.rmSync(path.join(app.getPath('userData'), 'qwen.workspace'), { force: true })
       hasKey = true
       layout(false)
-      return true
-    } catch { return false }
+      return { ok: true, config: panelPayload(false) }
+    } catch { return { ok: false, error: 'save_failed' } }
   })
   ipcMain.handle('start', async event => {
     if (!trusted(event) || expanded || activeKey) return false

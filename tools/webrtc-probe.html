@@ -1,0 +1,175 @@
+<!doctype html>
+<meta charset="utf-8">
+<canvas id="screen"></canvas>
+<script>
+const probe = window.probe = { events: [], frames: [] }
+const emit = value => probe.events.push({ t: performance.now(), ...value })
+const b64bytes = text => Uint8Array.from(atob(text), ch => ch.charCodeAt(0))
+probe.start = async ({ audioBase64, continueBase64, width, height, fps, tool = false }) => {
+  const canvas = document.getElementById('screen')
+  canvas.width = width
+  canvas.height = height
+  const ctx = canvas.getContext('2d')
+  let frame = 0
+  const draw = () => {
+    frame++
+    ctx.fillStyle = '#10202e'
+    ctx.fillRect(0, 0, width, height)
+    ctx.fillStyle = '#153b56'
+    ctx.fillRect(0, 0, width, 92)
+    ctx.fillStyle = '#ffffff'
+    ctx.font = 'bold 36px sans-serif'
+    ctx.fillText('WebRTC 实时屏幕探针', 40, 60)
+    ctx.fillStyle = '#31c98b'
+    ctx.fillRect(width / 2 - 220, height / 2 - 75, 440, 140)
+    ctx.fillStyle = '#062218'
+    ctx.font = 'bold 64px Microsoft YaHei'
+    ctx.textAlign = 'center'
+    ctx.fillText('月亮', width / 2, height / 2 + 22)
+    ctx.textAlign = 'left'
+    ctx.fillStyle = '#ffd166'
+    ctx.font = 'bold 124px Consolas, monospace'
+    const code = String(Date.now()).slice(-4)
+    ctx.fillText(code, width - 350, height - 48)
+    ctx.fillStyle = '#9fc3de'
+    ctx.font = '28px Consolas, monospace'
+    ctx.fillText('frame ' + frame + ' ' + new Date().toLocaleTimeString('zh-CN'), 34, height - 34)
+    probe.frames.push({ t: performance.now(), wall: Date.now(), frame, code })
+    if (probe.frames.length > 300) probe.frames.shift()
+  }
+  draw()
+  const drawTimer = setInterval(draw, Math.round(1000 / fps))
+
+  const audioCtx = probe.audioCtx = new AudioContext({ sampleRate: 48000 })
+  const audioBuffer = await audioCtx.decodeAudioData(b64bytes(audioBase64).buffer)
+  const destination = probe.destination = audioCtx.createMediaStreamDestination()
+  const source = probe.source = audioCtx.createBufferSource()
+  source.buffer = audioBuffer
+  source.connect(destination)
+  if (continueBase64) {
+    probe.continueBuffer = await audioCtx.decodeAudioData(b64bytes(continueBase64).buffer)
+  }
+  const audioTrack = destination.stream.getAudioTracks()[0]
+
+  const videoStream = canvas.captureStream(fps)
+  const videoTrack = videoStream.getVideoTracks()[0]
+  probe.videoTrack = videoTrack
+  probe.settings = videoTrack.getSettings()
+  const pc = probe.pc = new RTCPeerConnection({ iceServers: [] })
+  pc.onconnectionstatechange = () => emit({ kind: 'pc-state', state: pc.connectionState })
+  pc.oniceconnectionstatechange = () => emit({ kind: 'ice-state', state: pc.iceConnectionState })
+  pc.onicecandidate = e => emit({ kind: 'ice-candidate', candidate: e.candidate?.candidate?.split(' ').slice(0, 3).join(' ') ?? '' })
+  const audioSender=pc.addTrack(audioTrack, destination.stream)
+  const videoSender=pc.addTrack(videoTrack, videoStream)
+  audioTrack.enabled=false
+  videoTrack.enabled=false
+  await audioSender.replaceTrack(null)
+  await videoSender.replaceTrack(null)
+  probe.releaseMedia=async()=>{
+    if(probe.ready)return
+    audioTrack.enabled=true
+    videoTrack.enabled=true
+    await audioSender.replaceTrack(audioTrack)
+    await videoSender.replaceTrack(videoTrack)
+    probe.ready=true
+    emit({ kind:'media-released' })
+  }
+  const bind=channel=>{
+    probe.channel=channel
+    channel.onopen = () => emit({ kind: 'dc-open', label:channel.label })
+    channel.onclose = () => emit({ kind: 'dc-close', label:channel.label })
+    channel.onerror = e => emit({ kind: 'dc-error', message: String(e.error?.message ?? '') })
+    channel.onmessage = event => {
+    try {
+      const data = JSON.parse(event.data)
+      if(data.type==='session.created'){probe.sessionSeen=true;emit({kind:'session-created'})}
+      if(data.type==='session.updated'){probe.updated=true}
+      if (data.type === 'response.text.delta') emit({ kind: 'text-delta', delta: data.delta ?? data.text ?? '' })
+      else if (data.type === 'response.done') emit({ kind: 'server', event: { type: data.type, status: data.response?.status, usage: data.response?.usage, outputTypes: (data.response?.output ?? []).map(x => x.type) } })
+      else if (data.type === 'error') emit({ kind: 'server', event: { type: data.type, error: data.error } })
+      else if (data.type?.startsWith('response.function_call')) emit({ kind: 'server', event: data })
+      else emit({ kind: 'server', event: { type: data.type } })
+    } catch { emit({ kind: 'bad-message' }) }
+    }
+  }
+  const dc = probe.dc = pc.createDataChannel('oai-events')
+  bind(dc)
+  pc.ondatachannel=event=>{probe.serverDc=event.channel;bind(event.channel)}
+  const offer = await pc.createOffer()
+  await pc.setLocalDescription(offer)
+  if (pc.iceGatheringState !== 'complete') {
+    await new Promise(resolve => {
+      const timer = setTimeout(resolve, 1800)
+      const check = () => {
+        if (pc.iceGatheringState === 'complete') { clearTimeout(timer); resolve() }
+      }
+      pc.addEventListener('icegatheringstatechange', check)
+    })
+  }
+  emit({ kind: 'local-video', settings: probe.settings, ice: pc.iceGatheringState })
+  probe.drawTimer = drawTimer
+  probe.config = { width, height, fps, tool }
+  return pc.localDescription.sdp
+}
+const normalize = sdp => {
+  let value = String(sdp).trim().replace(/\r?\n/g, '\r\n')
+  if (!value.endsWith('\r\n')) value += '\r\n'
+  return value
+}
+probe.applyAnswer = async answer => {
+  await probe.pc.setRemoteDescription({ type: 'answer', sdp: normalize(answer) })
+  return probe.pc.connectionState
+}
+probe.configure = async ({ tool = false }) => {
+  const instructions = tool
+    ? '你是桌面实时探针助手。用户要求点击按钮时，调用 probe_click，target 填按钮上的文字。工具完成后核对最新屏幕，简短报告按钮上的文字和右下角当前四位数字。'
+    : '你是桌面实时探针助手。请用简短中文回答。描述屏幕时只报告当前实际可见内容。'
+  const session = {
+    modalities: ['text'],
+    input_audio_transcription: { model: 'qwen3-asr-flash-realtime' },
+    instructions,
+    turn_detection: { type: 'semantic_vad_ec', threshold: 0.1, prefix_padding_ms: 500, silence_duration_ms: 1800 },
+    tools: tool ? [{ type: 'function', function: { name: 'probe_click', description: '测试点击按钮', parameters: { type: 'object', properties: { target: { type: 'string' } }, required: ['target'] } } }] : [],
+    max_tokens: 160,
+  }
+  probe.send({ type: 'session.update', session })
+  return true
+}
+probe.send = payload => {
+  const channel=probe.serverDc??probe.dc
+  if (channel.readyState !== 'open') throw Error('DataChannel not open')
+  channel.send(JSON.stringify({ event_id: 'probe_' + performance.now().toFixed(3).replace('.', '_'), ...payload }))
+}
+probe.say = async () => {
+  await probe.audioCtx.resume()
+  if (!probe.played) { probe.source.start(); probe.played = true }
+  return probe.audioCtx.state
+}
+probe.sendText = text => probe.send({ type: 'input.text.append', text, source: 'typed' })
+probe.answerTool = (callId, output) => {
+  probe.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify(output) } })
+  probe.send({ type: 'response.create' })
+}
+probe.returnTool = (callId, output) => {
+  probe.send({ type: 'conversation.item.create', item: { type: 'function_call_output', call_id: callId, output: JSON.stringify(output) } })
+}
+probe.continueSpeech = async () => {
+  const source=probe.audioCtx.createBufferSource()
+  source.buffer=probe.continueBuffer
+  source.connect(probe.destination)
+  source.start()
+  return probe.continueBuffer.duration
+}
+probe.injectTextAndContinue = text => {
+  probe.send({ type: 'conversation.item.create', item: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } })
+  probe.send({ type: 'response.create' })
+}
+probe.takeEvents = () => probe.events.splice(0)
+probe.takeFrames = () => probe.frames.slice()
+probe.close = async () => {
+  clearInterval(probe.drawTimer)
+  try { await probe.audioCtx?.close() } catch {}
+  try { probe.pc?.close() } catch {}
+  return true
+}
+</script>
