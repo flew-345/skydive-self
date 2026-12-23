@@ -117,7 +117,9 @@ export class QwenTurn {
     this.goalDraft = ''
     this.task = new TaskProgress()
     this.trail = []
+    this.diagResponse = 0
     this.connect = () => this.openSocket(key, Socket)
+    this.diagnoseContext()
     this.connect()
   }
   openSocket(key, Socket) {
@@ -275,6 +277,7 @@ export class QwenTurn {
         const text = event.transcript?.trim()
         if (text) {
           this.goal = this.goalDraft = text
+          this.diagnose('command_text', { text })
           if (this.ledger.hasPlan() && !this.ledger.isComplete()) {
             if (/(?:^|[，,。；;！!？?\s])(?:取消|算了|不用了|不要做了|放弃|换个任务|新任务|重新开始)/.test(text)) {
               this.ledger.reset()
@@ -290,6 +293,11 @@ export class QwenTurn {
         }
       }
       return
+    }
+    if (event.type === 'response.created') {
+      this.diagnose('model_generation_started', {
+        responseId: event.response?.id ?? null, steps: this.steps, phase: this.phase,
+      })
     }
     if (event.type === 'session.created' && this.phase === 'connecting') {
       this.phase = 'configuring'
@@ -340,6 +348,11 @@ export class QwenTurn {
       return
     }
     if (event.type === 'input_audio_buffer.committed') {
+      this.diagnose('audio_committed', {
+        phase: this.phase, steps: this.steps, autoVad: this.vadEnabled,
+        manualCommit: this.phase === 'committing', turnCountBefore: this.turnCount,
+        frameId: this.frame?.frame_id ?? null,
+      })
       this.committedAt ||= performance.now()
       if (this.phase === 'committing' || this.phase === 'listening') this.turnCount++
       if (this.phase === 'committing') {
@@ -370,14 +383,37 @@ export class QwenTurn {
     }
   }
   async respond(response) {
-    if (response?.status && response.status !== 'completed') return this.end('回复中断，操作已停止', 'RESPONSE_INTERRUPTED')
+    const responseSeq = ++this.diagResponse
+    if (response?.status && response.status !== 'completed') {
+      this.diagnose('model_response', {
+        responseSeq, responseId: response.id ?? null, status: response.status,
+        text: this.text, calls: [...(this.calls?.values?.() ?? [])].map(c => ({
+          callId: c.call_id ?? null, name: c.name ?? null, arguments: c.arguments ?? null,
+        })), rawResponse: response, steps: this.steps, frameId: this.frame?.frame_id ?? null,
+      })
+      return this.end('回复中断，操作已停止', 'RESPONSE_INTERRUPTED')
+    }
     for (const item of response?.output ?? []) {
       if (item.type === 'function_call') this.calls.set(item.call_id, item)
       if (item.type === 'message' && !this.text) this.text = item.content?.map(part => part.text).join('')
     }
+    this.diagnose('model_response', {
+      responseSeq, responseId: response?.id ?? null, status: response?.status ?? 'completed',
+      usage: response?.usage ?? null, text: this.text, rawResponse: response ?? null,
+      calls: [...this.calls.values()].map(call => ({
+        callId: call.call_id ?? null, name: call.name ?? null,
+        arguments: call.arguments ?? null, type: call.type ?? 'function_call',
+      })), steps: this.steps, frameId: this.frame?.frame_id ?? null,
+    })
     if (!this.calls.size) return this.finishReply(this.text || '没有听清，请再说一次')
     const calls = [...this.calls.values()]
-    if (calls.some(c => !c.call_id || !readers.has(c.name) && !['desktop_action','open_apps','open_app'].includes(c.name))) return this.end('没有执行不明确的操作', 'UNKNOWN_TOOL')
+    if (calls.some(c => !c.call_id || !readers.has(c.name) && !['desktop_action','open_apps','open_app'].includes(c.name))) {
+      this.diagnose('route_decision', {
+        responseSeq, route: 'rejected_unknown_tool',
+        calls: calls.map(c => ({ callId: c.call_id ?? null, name: c.name ?? null })),
+      })
+      return this.end('没有执行不明确的操作', 'UNKNOWN_TOOL')
+    }
     this.phase = 'acting'
     if (!this.frame) return this.correct(calls,'缺少有效画面，请先观察新截图。','MISSING_FRAME')
     this.attemptPoint=null
@@ -394,17 +430,33 @@ export class QwenTurn {
       }
       return { call, args, plan, launch: parseLaunch(call.name, args) }
     })
+    this.diagnose('calls_parsed', {
+      responseSeq,
+      calls: requests.map(r => ({
+        callId: r.call.call_id, name: r.call.name, args: r.args ?? null,
+        plan: r.plan ?? null, launch: r.launch ?? null, launchParsed: Boolean(r.launch),
+      })),
+    })
     if(requests.length===1 && readers.has(requests[0].call.name)){
       const {call,args}=requests[0]
       if (!validObservation(call.name,args) || !this.hooks.inspect)
         return this.correct(calls,'观察参数无效，请核对工具和全屏坐标。','INVALID_OBSERVATION')
       this.reads=(this.reads||0)+1
       if(this.reads>16)return this.end('连续观察次数较多，已暂停。','OBSERVATION_LIMIT')
+      this.diagnose('route_decision', {
+        responseSeq, route: 'observation', tool: call.name, args,
+        reads: this.reads, frameId: this.frame.frame_id,
+      })
       return this.reobserve(calls,call.name,args,{ok:true})
     }
     const proposedPlan = requests.find(r => r.plan !== undefined)?.plan
     if (proposedPlan !== undefined) {
       const update = this.ledger.updatePlan(proposedPlan, { allowReplace: this.allowPlanReplace })
+      this.diagnose('plan_update', {
+        responseSeq, proposedPlan, ok: update.ok, reason: update.reason ?? null,
+        merged: update.merged ?? null, revision: update.revision ?? null,
+        ledger: this.ledger.snapshot(),
+      })
       if (update.ok) this.allowPlanReplace = false
       if (update.ok) this.trace('plan', {
         revision: update.revision,
@@ -422,7 +474,13 @@ export class QwenTurn {
           return this.correct(calls, '计划更新无效。请核对已有步骤编号并更新进度。', 'INVALID_PLAN')
       }
     }
-    if (requests.every(r => r.launch)) return this.launchSequence(requests)
+    if (requests.every(r => r.launch)) {
+      this.diagnose('route_decision', {
+        responseSeq: this.diagResponse, route: 'launch_sequence',
+        targets: requests.flatMap(r => r.launch.targets ?? []),
+      })
+      return this.launchSequence(requests)
+    }
     if (requests.length > 1) {
       return this.correct(calls, '请先执行第一步，收到新画面后再决定下一步。多个应用名称请一次放进 open_apps.targets。', 'MULTIPLE_CALLS')
     }
@@ -463,11 +521,21 @@ export class QwenTurn {
     let action = result.action
 
     if (action.name === 'ask') {
+      this.diagnose('route_decision', { responseSeq, route: 'ask', text: action.text })
       this.output(call, {ok:true})
       return this.complete(action.text, 'needs_input')
     }
-    if (action.name === 'done') return this.finishReply(action.text, call)
-    if (action.name==='key' && action.key==='DELETE')return this.complete('请核对删除目标后手动完成，已暂停。','needs_input')
+    if (action.name === 'done') {
+      this.diagnose('route_decision', { responseSeq, route: 'done_request', text: action.text })
+      return this.finishReply(action.text, call)
+    }
+    if (action.name==='key' && action.key==='DELETE') {
+      this.diagnose('route_decision', { responseSeq, route: 'manual_delete' })
+      return this.complete('请核对删除目标后手动完成，已暂停。','needs_input')
+    }
+    this.diagnose('route_decision', {
+      responseSeq, route: 'desktop_action', action: action.name, target: action.target ?? null,
+    })
     if (this.task.launchWindow != null && this.task.launchWindow !== this.frame.foreground)
       return this.end('目标应用已失去焦点，后续操作已暂停。', 'FOREGROUND_CHANGED')
     if (this.steps >= MAX_STEPS) return this.end('操作步骤较多，已暂停', 'STEP_LIMIT')
@@ -505,6 +573,11 @@ export class QwenTurn {
     const guardEvidence=['click','drag','scroll','move'].includes(action.name)
       ? this.guardRegions : (this.lastActionRegions??[])
     let actionResult = null, actionStarted=false
+    this.diagnose('action_attempt', {
+      responseSeq, callId: call.call_id, action, proposed: proposal,
+      grounding: grounding ?? null, regions: guardEvidence, frameId: this.frame.frame_id,
+      step: this.steps + 1, ledger: this.ledger.snapshot(),
+    })
     try {
       if(this.hooks.beforeAction)await this.hooks.beforeAction(this.frame,action,{regions:guardEvidence})
       if(this.phase==='closed')return
@@ -514,6 +587,11 @@ export class QwenTurn {
       actionResult = await this.hooks.act(action, this.frame, { focusAnchor: this.focusAnchor, regions:guardEvidence })
     } catch (error) {
       if(this.phase==='closed')return
+      this.diagnose('action_error', {
+        responseSeq, callId: call.call_id, action: action.name,
+        code: error?.code ?? null, kind: error?.kind ?? null, reason: error?.reason ?? null,
+        detail: error?.message ?? String(error), region: error?.region ?? null,
+      })
       if(error?.code==='STALE_FRAME') {
         if(actionStarted)this.steps--
         if(error.reason==='target' && error.region)
@@ -531,6 +609,9 @@ export class QwenTurn {
       return this.end('前台窗口已改变或 Windows 拒绝输入，当前操作已暂停', 'INPUT_FAILED')
     }
     if (this.phase === 'closed') return
+    this.diagnose('action_performed', {
+      responseSeq, callId: call.call_id, action, result: actionResult ?? null, step: this.steps,
+    })
     if (mutating) {
       this.locationFailures = 0
       this.lastAction = signature
@@ -573,6 +654,14 @@ export class QwenTurn {
     this.trace('action', { step: this.steps, action: action.name, effect, evidence:evidence.scope, grounding,frame_id:this.frame.frame_id,next_frame_id:next.frame_id,raw:this.rawPoint,executed:coords(action) })
     if (actionResult?.focus) this.trace('focus_verified', { verified: Boolean(actionResult.focus.verified), controlType: actionResult.focus.controlType || '' })
     const remaining = this.task.remaining(this.goal || this.goalDraft)
+    this.diagnose('action_evidence', {
+      responseSeq, callId: call.call_id, action, evidence, effect, scope: evidence.scope,
+      frameId: this.frame.frame_id, nextFrameId: next.frame_id,
+      beforeTime: this.frame.time, afterTime: next.time,
+      task: { last: this.task.last, stalled: this.task.stalled, idle: this.task.idle,
+        clicks: this.task.clicks, warned: this.task.warned, rejected: this.task.rejected },
+      remaining, ledger: this.ledger.snapshot(),
+    })
     const outcome = { ok:true, step:this.steps, grounding, effect,
       evidence:evidence.scope,
       ...(actionResult?.focus ? { focusVerified: Boolean(actionResult.focus.verified), focusType: actionResult.focus.controlType } : {}),
@@ -602,15 +691,29 @@ export class QwenTurn {
     const issue = ledgerPending ? '任务清单中还有未完成步骤，请核对并更新 plan.done，再调用 done。' : windowIssue || this.task.issue(goal)
     const noActionQuestion = !call && !this.steps && !this.task.rejected &&
       /^(?:无法|不能|请问|你想|你希望|请确认|请告诉我|没有听清)/.test(message)
-    if (noActionQuestion) return this.complete(message, 'needs_input')
-    // Only take an extra observation on a doubtful finish, never before the first action.
     const last=this.task.last
     const doubtful=last?.name==='click' && (last.effect==='unchanged' || last.effect==='unknown' || last.weak)
+    this.diagnose('completion_check', {
+      responseSeq: this.diagResponse, callId: call?.call_id ?? null, message: message ?? null,
+      goal, steps: this.steps, ledgerPending, windowIssue, taskIssue: this.task.issue(goal),
+      issue: issue || null, noActionQuestion, doubtful, warned: this.task.warned, last,
+      ledger: this.ledger.snapshot(),
+    })
+    if (noActionQuestion) return this.complete(message, 'needs_input')
+    // Only take an extra observation on a doubtful finish, never before the first action.
     if (issue && !this.task.warned && doubtful && this.frame?.sample) {
       const fresh = await this.nextFrame()
       if (!fresh || this.phase === 'closed') return
-      if (fresh.foreground !== this.frame.foreground) return this.end('窗口已变化，暂时无法确认结果。', 'WINDOW_CHANGED_ON_FINISH')
+      const foregroundChanged = fresh.foreground !== this.frame.foreground
+      this.diagnose('completion_recheck', {
+        responseSeq: this.diagResponse, frameId: fresh.frame_id, previousFrameId: this.frame.frame_id,
+        foregroundChanged, previousForeground: this.frame.foreground, foreground: fresh.foreground,
+      })
+      if (foregroundChanged) return this.end('窗口已变化，暂时无法确认结果。', 'WINDOW_CHANGED_ON_FINISH')
       const evidence=screenEvidence(this.frame,fresh,this.task.point??{name:'click'},{candidates:this.lastActionRegions??[]})
+      this.diagnose('completion_recheck_evidence', {
+        responseSeq: this.diagResponse, effect: evidence.effect, scope: evidence.scope,
+      })
       if (evidence.effect === 'changed' && evidence.scope !== 'scene') {
         last.effect = 'changed'
         last.scope = evidence.scope
@@ -624,10 +727,17 @@ export class QwenTurn {
       }
     }
     if (!issue) {
+      this.diagnose('completion_decision', {
+        responseSeq: this.diagResponse, outcome: 'done', message: message ?? null,
+      })
       if (call) this.output(call,{ok:true})
       return this.complete(message, 'done')
     }
     const reason = issue+'请核对用户原始语音和最新画面，只继续尚未完成的操作。不要重复输入或提交。无法确认时用 ask 说明原因。'
+    this.diagnose('completion_decision', {
+      responseSeq: this.diagResponse, outcome: this.task.warned ? 'unverified' : 'retry',
+      issue, reason, ledgerPending,
+    })
     if (call) this.output(call,{ok:false,reason,...(ledgerPending ? { checklist:this.ledger.context() } : {})})
     if (this.task.warned) {
       this.trace('guard', { code: 'DONE_UNVERIFIED', step: this.steps })
@@ -705,6 +815,11 @@ export class QwenTurn {
       if (code === 'LABEL_CONFLICT' || code === 'TARGET_REQUIRED')
         reason += '请核对最新画面中控件的原文。唯一且低风险的按钮可只提供 target 原文，不填坐标。不要交替省略标签重试。'
     }
+    this.diagnose('correction_decision', {
+      responseSeq: this.diagResponse, code, reason, attempt: this.corrections,
+      total: this.totalCorrections, step: this.steps, frameId: this.frame?.frame_id ?? null,
+      locationFailures: this.locationFailures,
+    })
     this.trace('correction', { frame_id:this.frame?.frame_id, attempt: this.corrections, total: this.totalCorrections, step: this.steps, code })
     if (locationConflict && this.locationFailures >= 4)
       return this.end('多次无法确认目标位置，已暂停。请指出目标或切换到更清晰的界面。', 'LOCATION_LIMIT')
@@ -720,6 +835,10 @@ export class QwenTurn {
   async nextFrame(options) {
     try { return await this.hooks.capture(options) }
     catch (error) {
+      this.diagnose('capture_error', {
+        responseSeq: this.diagResponse, message: error?.message ?? String(error),
+        frameId: this.frame?.frame_id ?? null,
+      })
       this.trace('capture_failed', {frame_id:this.frame?.frame_id})
       this.end('无法确认最新屏幕，已暂停后续操作', 'CAPTURE_FAILED')
     }
@@ -749,6 +868,10 @@ export class QwenTurn {
         if (this.launched.has(name)) return this.end('已请求过该应用，未重复启动。请确认当前窗口。', 'DUPLICATE_LAUNCH')
         this.launched.add(name)
         this.timeout(22000)
+        this.diagnose('launch_attempt', {
+          responseSeq: this.diagResponse, target: name, step: this.steps + 1,
+          frameId: this.frame?.frame_id ?? null,
+        })
         if (this.steps === 1 && this.committedAt) this.trace('first_action', { ms: Math.round(performance.now() - this.committedAt) })
         this.hooks.caption?.('正在打开' + name + '…')
         let result
@@ -756,8 +879,15 @@ export class QwenTurn {
           if(this.hooks.beforeAction)await this.hooks.beforeAction(this.frame,{name:'launch'})
           if(this.phase==='closed')return
           result = await this.hooks.launch(name, this.frame)
+          this.diagnose('launch_result', {
+            responseSeq: this.diagResponse, target: name, result: result ?? null,
+          })
         }
         catch (error) {
+          this.diagnose('launch_error', {
+            responseSeq: this.diagResponse, target: name, code: error?.code ?? null,
+            detail: error?.message ?? String(error),
+          })
           if(error?.code==='STALE_FRAME' && this.steps===1) {
             this.steps--
             this.launched.delete(name)
@@ -791,10 +921,26 @@ export class QwenTurn {
     await this.observe(this.frame)
   }
   output(call, result) {
+    this.diagnose('tool_result', {
+      responseSeq: this.diagResponse, callId: call.call_id ?? null, name: call.name ?? null, result,
+    })
     this.send('conversation.item.create', { item: { type: 'function_call_output', call_id: call.call_id, output: JSON.stringify(result) } })
   }
   trace(type, data = {}) {
     try { this.hooks.trace?.({ type, ...data }) } catch {}
+  }
+  diagnose(type, data = {}) {
+    try { this.hooks.diagnose?.({ type, ...data }) } catch {}
+  }
+  diagnoseContext() {
+    this.diagnose('turn_context', {
+      autoVad: this.autoVad,
+      inherited: this.inherited,
+      model: this.model,
+      tools: session.tools.map(tool => tool.function.name),
+      maxTokens: session.max_tokens,
+      ledger: this.ledger.snapshot(),
+    })
   }
   async complete(message, status = 'done') {
     if (this.phase === 'closed') return
@@ -809,6 +955,10 @@ export class QwenTurn {
     this.focusAnchor = null
     this.calls = null
     this.ledger.setStatus(status)
+    this.diagnose('completion', {
+      responseSeq: this.diagResponse, status, message: message ?? null, steps: this.steps,
+      ledger: this.ledger.snapshot(),
+    })
     this.trace('complete', { status, steps: this.steps, planDone: this.ledger.steps.filter(step => step.status === 'done').length, planSteps: this.ledger.steps.length })
     this.hooks.complete(message)
   }
@@ -837,6 +987,7 @@ export class QwenTurn {
     this.pending = []
     this.pendingImage = null
     this.audioAppended = false
+    this.diagResponse = 0
     if (this.autoVad && (this.turnCount >= SESSION_TURNS || !this.vadEnabled)) {
       this.inherited = this.ledger.hasPlan() && !this.ledger.isComplete()
       this.connect()
@@ -845,11 +996,16 @@ export class QwenTurn {
       this.phase = 'listening'
       this.timeout(65000)
     }
+    this.diagnoseContext()
   }
   end(message, code = 'UNKNOWN') {
     if (this.phase === 'closed') return
     const wasReady = this.phase === 'ready'
     this.trace('end', { code, phase: this.phase, steps: this.steps, hadPlan: this.ledger.hasPlan() })
+    this.diagnose('end_detail', {
+      responseSeq: this.diagResponse, code, message: message ?? null, phase: this.phase,
+      wasReady, steps: this.steps, ledger: this.ledger.snapshot(),
+    })
     if (!wasReady) this.ledger.pause('操作已停止')
     this.phase = 'closed'
     clearTimeout(this.timer)

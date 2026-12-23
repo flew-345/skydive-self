@@ -18,6 +18,11 @@ export class TaskTelemetry {
     }
     const ids = { taskId: this.taskId, turnId: randomUUID(), version: this.version, model }
     const trace = event => this.record({ ...event, ...ids })
+    // Read-only handles for the opt-in diagnostics log; event shape is unchanged.
+    trace.taskId = this.taskId
+    trace.turnId = ids.turnId
+    trace.model = model
+    trace.version = this.version
     trace({ type: 'turn_start', inherited })
     return trace
   }

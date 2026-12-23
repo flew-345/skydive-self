@@ -11,10 +11,11 @@ import { observationHooks } from './observation-tools.mjs'
 import { perform } from './desktop.mjs'
 import { TaskLedger } from '../agent/task-ledger.mjs'
 import { TaskTelemetry } from '../agent/task-telemetry.mjs'
+import { TaskDiagnostics } from '../agent/task-diagnostics.mjs'
 import { MODEL_FLASH, defaultSettingsSelection, normalizeModel, normalizeWorkspace, resolveQwenConfig } from '../agent/model-config.mjs'
 
 let panel, overlay, checklist, driver, launchApp, grounder, keyPath, turn, controller, hideTimer
-let taskLedger, telemetry
+let taskLedger, telemetry, diagnostics
 let checklistPositioned = false
 let overlayLayer, debugWindow
 let previews=[]
@@ -217,7 +218,15 @@ function beginUtterance() {
   const {signal}=controller
   lastPrepareAt = 0
   const modelConfig = qwenConfig()
-  const trace = telemetry.beginTurn(turn?.model??modelConfig.model, inherited)
+  const baseTrace = telemetry.beginTurn(turn?.model??modelConfig.model, inherited)
+  const diagnosticsTurn = diagnostics?.beginTurn({
+    taskId: baseTrace.taskId, turnId: baseTrace.turnId,
+    model: baseTrace.model ?? turn?.model ?? modelConfig.model, inherited,
+  }) ?? null
+  const trace = event => {
+    baseTrace(event)
+    diagnosticsTurn?.trace(event)
+  }
   const observer=makeObserver(signal,trace)
   const hooks={
     ...observationHooks(observer,grounder,screen,trace,()=>display(null)),
@@ -229,8 +238,23 @@ function beginUtterance() {
     launch: (name, frame) => launchApp(name, signal, frame),
     ground: async (action, frame, opts) => {
       const evidence={}
-      const result=await grounder.groundClick(action,frame,screen,{...opts,inspect:true,
-        report:data=>Object.assign(evidence,data)})
+      let result
+      try {
+        result=await grounder.groundClick(action,frame,screen,{...opts,inspect:true,
+          report:data=>Object.assign(evidence,data)})
+      } catch (error) {
+        diagnosticsTurn?.detail({
+          type:'ground_error', responseSeq:turn?.diagResponse??null, frameId:frame.frame_id, action,
+          error:error?.message??String(error), evidence,
+        })
+        throw error
+      }
+      diagnosticsTurn?.detail({
+        type:'ground_result', responseSeq:turn?.diagResponse??null, frameId:frame.frame_id, action,
+        via:result?.via??null, blocked:Boolean(result?.blocked), code:result?.code??null,
+        reason:result?.reason??null, resolvedAction:result?.action??null, region:result?.region??null,
+        evidence,
+      })
       trace({type:'ground',frame_id:frame.frame_id,raw:coords(action),corrected:coords(result?.action),covered:covers(frame,result?.action??action),
         matched:['label','unique-label','plan-label','inside-editor','point-label','nearby'].includes(result?.via),via:result?.via,blocked:!!result?.blocked,code:result?.code,...evidence})
       return result
@@ -249,6 +273,7 @@ function beginUtterance() {
     prepare: prepareFromTranscript,
     caption: text => display({ text }),
     trace,
+    diagnose: diagnosticsTurn?.detail,
     committed: () => {
       observer.set('thinking')
       display(null)
@@ -407,6 +432,10 @@ function makeChecklistWindow() {
 async function launch() {
   keyPath = path.join(app.getPath('userData'), 'qwen.key')
   telemetry = new TaskTelemetry(path.join(app.getPath('userData'), 'trace.jsonl'), { version: app.getVersion() })
+  if (process.env.SKYDIVE_DIAGNOSTICS === '1') {
+    diagnostics = new TaskDiagnostics(path.join(app.getPath('userData'), 'diagnostics.jsonl'), { version: app.getVersion() })
+    console.log('Skydive verbose diagnostics enabled:', diagnostics.file)
+  }
   taskLedger = new TaskLedger({ onChange: showChecklist })
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     callback(Boolean(activeKey && alive(panel) && wc === panel.webContents && permission === 'media'
