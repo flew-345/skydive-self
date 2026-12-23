@@ -432,7 +432,10 @@ function makeChecklistWindow() {
 async function launch() {
   keyPath = path.join(app.getPath('userData'), 'qwen.key')
   telemetry = new TaskTelemetry(path.join(app.getPath('userData'), 'trace.jsonl'), { version: app.getVersion() })
-  if (process.env.SKYDIVE_DIAGNOSTICS === '1') {
+  // 0.5.18 test builds record verbose diagnostics by default so double-clicking
+  // the portable exe is enough. Set SKYDIVE_DIAGNOSTICS=0 to turn it off.
+  const diagnosticsSwitch = String(process.env.SKYDIVE_DIAGNOSTICS ?? '1').trim().toLowerCase()
+  if (!['0', 'false', 'off'].includes(diagnosticsSwitch)) {
     diagnostics = new TaskDiagnostics(path.join(app.getPath('userData'), 'diagnostics.jsonl'), { version: app.getVersion() })
     console.log('Skydive verbose diagnostics enabled:', diagnostics.file)
   }

@@ -2,24 +2,24 @@
 
 目标：对每一条语音命令，把 **Qwen3.8 Flash 实际返回的原文/工具调用** 与 **本地程序对它的每一步处理** 放在同一条可对照的时间线上，用于判断问题来自模型决策还是执行/感知/守卫程序。
 
-这是一份**默认关闭**的详细日志，和始终写入的脱敏 `trace.jsonl` 相互独立。
+这是一份详细日志，和始终写入的脱敏 `trace.jsonl` 相互独立。**0.5.18 起默认开启**，直接运行便携版就会记录。
 
-0.5.17 起诊断功能已包含在打包版中；对应便携版是 `release/0.5.17/Skydive-Self-0.5.17-portable.exe`。
+0.5.18 对应便携版是 `release/0.5.18/Skydive-Self-0.5.18-portable.exe`。0.5.17 及更早需要设置 `SKYDIVE_DIAGNOSTICS=1` 才开启。
 
-## 1. 开启
+## 1. 开启 / 关闭
 
-在启动应用的同一个终端里设置环境变量，然后正常启动：
+0.5.18 起直接双击或正常启动即可，无需设置环境变量。需要关闭时，在启动终端里设 `SKYDIVE_DIAGNOSTICS=0`：
 
 ```powershell
-$env:SKYDIVE_DIAGNOSTICS = '1'
+$env:SKYDIVE_DIAGNOSTICS = '0'
 npm.cmd start
 ```
 
-打包后的应用也可在启动前设置同一个进程环境变量。应用运行时在控制台打印 `Skydive verbose diagnostics enabled: ...`。重新启动且不设置该变量即关闭。
+不设置时默认开启；应用运行时在控制台打印 `Skydive verbose diagnostics enabled: ...`。
 
 日志位置：`%APPDATA%\skydive-self\diagnostics.jsonl`（和 `trace.jsonl` 同目录）。单文件上限约 **32 MB**，超过后轮换为 `diagnostics.jsonl.1`。
 
-> **隐私警告**：详细日志是本地明文，包含用户语音的最终转写文本、模型返回文本、工具参数（可能含输入的文字/控件标签）、UIA/定位原因文本和执行坐标。**不会**写入 API Key、业务空间 ID、原始音频或截图图像；它也**不分片上传**。请仅在授权测试的机器上开启，测试结束后关闭并自行清理日志，不要提交到 Git 或发给第三方。模型 API 没有返回的隐藏内部推理内容仍无法记录；`model_response.rawResponse` 保存的是接口实际返回的完整 `response` 对象。
+> **隐私警告**：详细日志是本地明文，包含用户语音的最终转写文本、模型返回文本、工具参数（可能含输入的文字/控件标签）、UIA/定位原因文本和执行坐标。**不会**写入 API Key、业务空间 ID、原始音频或截图图像；它也**不分片上传**。请仅在授权测试的机器上使用，测试结束后可设 `SKYDIVE_DIAGNOSTICS=0` 关闭并自行清理日志，不要提交到 Git 或发给第三方。模型 API 没有返回的隐藏内部推理内容仍无法记录；`model_response.rawResponse` 保存的是接口实际返回的完整 `response` 对象。
 
 `trace.jsonl` 仍会正常写入，可用 `taskId`/`turnId` 与 `diagnostics.jsonl` 互相 JOIN；`diagnostics.jsonl` 中也带一份 `kind:"trace"` 的原有紧凑事件副本，单看详细文件也能还原完整链路。
 
