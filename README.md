@@ -1,8 +1,8 @@
-# Skydive Self 0.5.18
+# Skydive Self 0.5.19
 
 Windows x64 中文语音桌面助手。使用千问实时听取语音、观察主屏并操作本机，支持双行字幕、虚拟光标和随时打断。
 
-[0.5.18 默认诊断版交接](HANDOFF-0.5.18.md) · [0.5.17 诊断说明与交接](HANDOFF-0.5.17.md) · [0.5.16 配置说明与交接](HANDOFF-0.5.16.md) · [0.5.15 测试与交接](HANDOFF-0.5.15.md) · [0.5.14 测试与交接](HANDOFF-0.5.14.md) · [0.5.13 测试与交接](HANDOFF-0.5.13.md) · [开发交接](HANDOFF.md) · [0.5.12 详细交接与计划](HANDOFF-0.5.12.md) · [后续计划](ROADMAP.md) · [真实千问测试](BENCHMARK-0.5.3.md) · [Windows 交付说明](DELIVERY.md)
+[0.5.19 指令复盘版交接](HANDOFF-0.5.19.md) · [0.5.18 默认诊断版交接](HANDOFF-0.5.18.md) · [0.5.17 诊断说明与交接](HANDOFF-0.5.17.md) · [0.5.16 配置说明与交接](HANDOFF-0.5.16.md) · [0.5.15 测试与交接](HANDOFF-0.5.15.md) · [0.5.14 测试与交接](HANDOFF-0.5.14.md) · [0.5.13 测试与交接](HANDOFF-0.5.13.md) · [开发交接](HANDOFF.md) · [0.5.12 详细交接与计划](HANDOFF-0.5.12.md) · [后续计划](ROADMAP.md) · [真实千问测试](BENCHMARK-0.5.3.md) · [Windows 交付说明](DELIVERY.md)
 
 首次打开配置面板，选择模型并填入自己的阿里云百炼北京地域 API Key。选择 **Qwen 3.8 Flash（推荐）** 时必须同时填写与该 API Key 对应的北京业务空间 ID（形如 `llm-…` 或 `ws-…`）；选择 **Qwen 3.5 Plus（旧版）** 不需要业务空间。保存后 API Key 用 Windows 加密存储在本机用户目录的 `qwen.key`，模型和业务空间分别写入同目录的 `qwen.model`、`qwen.workspace`；重启和升级时自动读取。悬浮条上的小徽标显示当前生效模型，点徽标或钥匙可以重新配置；已保存密钥时 API Key 留空即可只修改模型/业务空间，取消会保留原配置。旧版仅配置了业务空间或仅配置了 Key 的安装继续兼容；环境变量 `SKYDIVE_QWEN_MODEL`、`SKYDIVE_QWEN_WORKSPACE_ID` 仍可覆盖本机文件。
 
@@ -36,7 +36,7 @@ Windows x64 中文语音桌面助手。使用千问实时听取语音、观察�
 
 在本地 trace.jsonl 中按 turnId 和 frame_id 串联发图、提议、控件匹配、执行前检查和动作结果。默认不保存截图。需要临时查看实际发送内容时，启动前将环境变量 SKYDIVE_VISION_DEBUG 设为 1，等一轮结束且仍在监听时按 Ctrl+Shift+F8。只可查看最近一次发出的全屏和同帧局部图。下一轮开始、取消或退出都会清除。请避免在屏幕共享时开启预览。
 
-0.5.18 起默认写入详细诊断 `diagnostics.jsonl`（含命令转写、模型原文/工具参数、路由/定位/守卫/执行/证据/回传链路），直接启动便携版即可，无需环境变量；需要关闭时在启动终端设置 `SKYDIVE_DIAGNOSTICS=0`。它包含敏感文本，不提交、不外传。报告命令和字段说明见 [DIAGNOSTICS.md](DIAGNOSTICS.md)。
+0.5.19 起默认写入详细诊断 `diagnostics.jsonl`（含模型原文/工具参数、路由/定位/守卫/执行/证据/回传链路）和每句语音指令的独立 `commands.jsonl`（ASR 定稿；未收到定稿时记录最新识别草稿并标明 `final:false`）。直接启动便携版即可；关闭诊断时在启动终端设置 `SKYDIVE_DIAGNOSTICS=0`。日志包含敏感文本，不提交、不外传。报告命令和字段说明见 [DIAGNOSTICS.md](DIAGNOSTICS.md)。
 
 ## 操作电脑
 

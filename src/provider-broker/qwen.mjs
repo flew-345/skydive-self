@@ -118,6 +118,8 @@ export class QwenTurn {
     this.task = new TaskProgress()
     this.trail = []
     this.diagResponse = 0
+    this.instructionLogged = ''
+    this.instructionFinal = false
     this.connect = () => this.openSocket(key, Socket)
     this.diagnoseContext()
     this.connect()
@@ -264,20 +266,26 @@ export class QwenTurn {
     }
     // Transcription is a parallel UI event. Never feed it back as model input.
     if (event.type.startsWith('conversation.item.input_audio_transcription.')) {
-      if (this.phase === 'ready' || this.transcribed) return
+      const ended = this.phase === 'ready' || this.transcribed
       if (event.type.endsWith('.delta')) {
         const text = (event.text ?? '') + (event.stash ?? '')
         if (text.trim()) {
-          this.goalDraft = text
-          if (!this.steps) this.hooks.transcript?.(text)
-          this.hooks.prepare?.(text)
+          if (!this.instructionFinal) this.diagnose('command_draft', { text })
+          if (!ended) {
+            this.goalDraft = text
+            if (!this.steps) this.hooks.transcript?.(text)
+            this.hooks.prepare?.(text)
+          }
         }
       } else if (event.type.endsWith('.completed')) {
-        this.transcribed = true
         const text = event.transcript?.trim()
+        // Keep a late final transcript for review even if the reply/complete
+        // already happened. The early return below only guards state mutation.
+        if (text) this.recordInstruction(text, true, 'asr-final')
+        if (ended) return
+        this.transcribed = true
         if (text) {
           this.goal = this.goalDraft = text
-          this.diagnose('command_text', { text })
           if (this.ledger.hasPlan() && !this.ledger.isComplete()) {
             if (/(?:^|[，,。；;！!？?\s])(?:取消|算了|不用了|不要做了|放弃|换个任务|新任务|重新开始)/.test(text)) {
               this.ledger.reset()
@@ -942,8 +950,17 @@ export class QwenTurn {
       ledger: this.ledger.snapshot(),
     })
   }
+  recordInstruction(text, final = false, source = 'asr') {
+    const value = String(text ?? '').trim()
+    if (!value) return
+    if (this.instructionLogged === value && this.instructionFinal === Boolean(final)) return
+    this.instructionLogged = value
+    this.instructionFinal = Boolean(final)
+    this.diagnose('command_text', { text: value, final: Boolean(final), source })
+  }
   async complete(message, status = 'done') {
     if (this.phase === 'closed') return
+    if (!this.instructionFinal && this.goalDraft.trim()) this.recordInstruction(this.goalDraft, false, 'asr-draft')
     // A realtime session may reject changing turn_detection.silence_duration_ms
     // after audio has been appended. Keep this socket manual and let the next
     // utterance open a fresh semantic-VAD session instead.
@@ -988,6 +1005,8 @@ export class QwenTurn {
     this.pendingImage = null
     this.audioAppended = false
     this.diagResponse = 0
+    this.instructionLogged = ''
+    this.instructionFinal = false
     if (this.autoVad && (this.turnCount >= SESSION_TURNS || !this.vadEnabled)) {
       this.inherited = this.ledger.hasPlan() && !this.ledger.isComplete()
       this.connect()
@@ -1000,6 +1019,7 @@ export class QwenTurn {
   }
   end(message, code = 'UNKNOWN') {
     if (this.phase === 'closed') return
+    if (!this.instructionFinal && this.goalDraft.trim()) this.recordInstruction(this.goalDraft, false, 'asr-draft')
     const wasReady = this.phase === 'ready'
     this.trace('end', { code, phase: this.phase, steps: this.steps, hadPlan: this.ledger.hasPlan() })
     this.diagnose('end_detail', {

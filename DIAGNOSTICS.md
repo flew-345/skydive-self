@@ -1,14 +1,14 @@
 # 长任务/复杂任务诊断日志
 
-目标：对每一条语音命令，把 **Qwen3.8 Flash 实际返回的原文/工具调用** 与 **本地程序对它的每一步处理** 放在同一条可对照的时间线上，用于判断问题来自模型决策还是执行/感知/守卫程序。
+目标：对每一条语音命令，把 **用户指令原文、Qwen3.8 Flash 实际返回的原文/工具调用** 与 **本地程序对它的每一步处理** 放在同一条可对照的时间线上，用于判断问题来自模型决策还是执行/感知/守卫程序。
 
-这是一份详细日志，和始终写入的脱敏 `trace.jsonl` 相互独立。**0.5.18 起默认开启**，直接运行便携版就会记录。
+这是一份详细日志，和始终写入的脱敏 `trace.jsonl` 相互独立。**0.5.19 起默认开启**，直接运行便携版就会记录；同时维护一份紧凑的**逐句指令日志 `commands.jsonl`**。
 
-0.5.18 对应便携版是 `release/0.5.18/Skydive-Self-0.5.18-portable.exe`。0.5.17 及更早需要设置 `SKYDIVE_DIAGNOSTICS=1` 才开启。
+0.5.19 对应便携版是 `release/0.5.19/Skydive-Self-0.5.19-portable.exe`。0.5.17 及更早需要设置 `SKYDIVE_DIAGNOSTICS=1` 才开启。
 
 ## 1. 开启 / 关闭
 
-0.5.18 起直接双击或正常启动即可，无需设置环境变量。需要关闭时，在启动终端里设 `SKYDIVE_DIAGNOSTICS=0`：
+0.5.19 起直接双击或正常启动即可，无需设置环境变量。需要关闭时，在启动终端里设 `SKYDIVE_DIAGNOSTICS=0`：
 
 ```powershell
 $env:SKYDIVE_DIAGNOSTICS = '0'
@@ -19,7 +19,9 @@ npm.cmd start
 
 日志位置：`%APPDATA%\skydive-self\diagnostics.jsonl`（和 `trace.jsonl` 同目录）。单文件上限约 **32 MB**，超过后轮换为 `diagnostics.jsonl.1`。
 
-> **隐私警告**：详细日志是本地明文，包含用户语音的最终转写文本、模型返回文本、工具参数（可能含输入的文字/控件标签）、UIA/定位原因文本和执行坐标。**不会**写入 API Key、业务空间 ID、原始音频或截图图像；它也**不分片上传**。请仅在授权测试的机器上使用，测试结束后可设 `SKYDIVE_DIAGNOSTICS=0` 关闭并自行清理日志，不要提交到 Git 或发给第三方。模型 API 没有返回的隐藏内部推理内容仍无法记录；`model_response.rawResponse` 保存的是接口实际返回的完整 `response` 对象。
+**逐句指令日志**：同目录 `commands.jsonl`（4 MB 轮换到 `.1`）。每收到一句用户语音的 ASR 最终转写，就追加一条 `type:"user_command"` 记录：`at / runId / taskId / turnId / commandSeq / model / version / text / final / source`。如果这一轮在 ASR 定稿前就结束或被打断，`complete()`/`end()` 会把当时最新的识别草稿记为 `final:false, source:"asr-draft"`，避免整句丢失；迟到的 ASR 定稿随后会再记一条 `final:true, source:"asr-final"`。回看时同一 `turnId` 取 `final:true` 的记录；只有草稿时也能看到用户实际说了什么。`diagnostics.jsonl` 中同时保留每个识别增量 `command_draft` 与定稿 `command_text`。
+
+> **隐私警告**：`diagnostics.jsonl` 和 `commands.jsonl` 是本地明文，包含用户语音的最终转写文本（以及未定稿时的识别草稿）、模型返回文本、工具参数（可能含输入的文字/控件标签）、UIA/定位原因文本和执行坐标。**不会**写入 API Key、业务空间 ID、原始音频或截图图像；它也**不分片上传**。请仅在授权测试的机器上使用，测试结束后可设 `SKYDIVE_DIAGNOSTICS=0` 关闭并自行清理日志，不要提交到 Git 或发给第三方。模型 API 没有返回的隐藏内部推理内容仍无法记录；`model_response.rawResponse` 保存的是接口实际返回的完整 `response` 对象。
 
 `trace.jsonl` 仍会正常写入，可用 `taskId`/`turnId` 与 `diagnostics.jsonl` 互相 JOIN；`diagnostics.jsonl` 中也带一份 `kind:"trace"` 的原有紧凑事件副本，单看详细文件也能还原完整链路。
 
@@ -58,7 +60,8 @@ npm.cmd run diagnose:report -- --json --out .\diagnostics-report.json
 | 事件（`type`） | 记录内容 / 用途 |
 |---|---|
 | `turn_context` | 该轮使用的模型、`autoVad`、工具清单、是否继承、开始时的 TaskLedger 快照 |
-| `command_text` | ASR 最终转写（用户命令原文） |
+| `command_draft` | 每个 ASR 增量文本（只在尚未收到定稿时记录；用于恢复中断前的指令草稿） |
+| `command_text` | **用户指令原文**：`text`、`final`（`true`=ASR 定稿；`false`=未等定稿时的草稿回退）、`source`（`asr-final` / `asr-draft`）；`commands.jsonl` 同步追加一条 |
 | `audio_committed` / `model_generation_started` | 音频提交（自动或手动）和模型开始生成的时刻 |
 | `model_response` | **模型实际返回**：`text`、每条 `calls[].name`/`callId`/`arguments`（原始 JSON 字符串）、`status`、`usage`、原始 `rawResponse`、当时的 `steps`/`frameId` |
 | `calls_parsed` | 本地把 `arguments` JSON.parse 后的调用；可看 JSON 是否坏、`plan` 是否被提取、`launch` 是否识别成功 |

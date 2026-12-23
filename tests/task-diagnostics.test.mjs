@@ -36,6 +36,13 @@ test('verbose diagnostics join the safe turn IDs, keep event order and rotate lo
   assert.equal(action.kind, 'trace')
   assert.equal(rows.at(-1).t, 250)
   assert.ok(rows.every((e, i) => i === 0 || e.seq === rows[i - 1].seq + 1))
+  const commands = parseDiagnostics(fs.readFileSync(path.join(dir, 'commands.jsonl'), 'utf8')).events
+  assert.equal(commands.length, 1)
+  assert.equal(commands[0].type, 'user_command')
+  assert.equal(commands[0].text, '点击保存')
+  assert.equal(commands[0].taskId, 'task-1')
+  assert.equal(commands[0].turnId, 'turn-1')
+  assert.equal(commands[0].final, true)
 
   const small = new TaskDiagnostics(path.join(dir, 'small.jsonl'), {
     version: '0.5.16', maxBytes: 300, mono: () => tick,
@@ -94,7 +101,10 @@ test('QwenTurn diagnostics record raw model calls and the local handling chain',
   assert.equal(raw.rawResponse.id, 'resp-1')
   assert.equal(raw.calls[0].callId, 'call-1')
   assert.equal(raw.calls[0].arguments, rawClick)
-  assert.equal(diagnostics.find(e => e.type === 'command_text').text, '点击保存按钮')
+  const command = diagnostics.find(e => e.type === 'command_text')
+  assert.equal(command.text, '点击保存按钮')
+  assert.equal(command.final, true)
+  assert.equal(command.source, 'asr-final')
   const attempt = diagnostics.find(e => e.type === 'action_attempt')
   assert.equal(attempt.action.name, 'click')
   assert.equal(attempt.action.target, '保存')
@@ -119,6 +129,36 @@ test('QwenTurn diagnostics record raw model calls and the local handling chain',
   const badResult = diagnostics.filter(e => e.type === 'tool_result').at(-1)
   assert.equal(badResult.callId, 'call-2')
   assert.equal(badResult.result.ok, false)
+})
+
+test('QwenTurn records a draft instruction on completion and still captures a late final transcript', async t => {
+  const diagnostics = []
+  let frames = 0
+  const turn = new QwenTurn('fake', {
+    capture: async () => ({ image: 'frame' + ++frames, bounds: { width: 1920, height: 1080 } }),
+    trace: () => {}, diagnose: event => diagnostics.push(event),
+    complete: () => {}, stop: () => {},
+  }, FakeSocket, { manual: true })
+  t.after(() => turn.end())
+  const event = (type, data = {}) => turn.receive(JSON.stringify({ type, ...data }))
+  turn.audio(Buffer.alloc(3200, 1))
+  turn.finish()
+  await event('session.created')
+  await event('session.updated')
+  await event('input_audio_buffer.committed')
+  await event('conversation.item.input_audio_transcription.delta', { text: '你好' })
+  await event('response.done', { response: { status: 'completed', output: [{ type: 'message', content: [{ text: '收到' }] }] } })
+  let commands = diagnostics.filter(e => e.type === 'command_text')
+  assert.equal(commands.at(-1).text, '你好')
+  assert.equal(commands.at(-1).final, false)
+  assert.equal(commands.at(-1).source, 'asr-draft')
+  assert.ok(diagnostics.some(e => e.type === 'command_draft' && e.text === '你好'))
+
+  await event('conversation.item.input_audio_transcription.completed', { transcript: '你好，请解释一下' })
+  commands = diagnostics.filter(e => e.type === 'command_text')
+  assert.equal(commands.at(-1).text, '你好，请解释一下')
+  assert.equal(commands.at(-1).final, true)
+  assert.equal(commands.at(-1).source, 'asr-final')
 })
 
 test('diagnostic report keeps command, model calls and local disposition together', () => {

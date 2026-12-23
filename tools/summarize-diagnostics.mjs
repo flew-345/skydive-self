@@ -97,7 +97,10 @@ export function groupTurns(events) {
 
 function analyzeTurn(turn) {
   const responses = detailEvents(turn, 'model_response').sort((a, b) => (a.responseSeq ?? 0) - (b.responseSeq ?? 0))
-  const command = lastDetail(turn, 'command_text')?.text ?? lastDetail(turn, 'turn_context')?.ledger?.goal ?? ''
+  const commandEvent = lastDetail(turn, 'command_text')
+  const command = commandEvent?.text ?? lastDetail(turn, 'turn_context')?.ledger?.goal ?? ''
+  const commandFinal = commandEvent ? commandEvent.final !== false : null
+  const commandSource = commandEvent?.source ?? (commandEvent ? 'asr-final' : null)
   const completion = lastDetail(turn, 'completion')
   const end = lastDetail(turn, 'end_detail')
   const traceComplete = lastAny(turn, 'complete')
@@ -118,7 +121,7 @@ function analyzeTurn(turn) {
   const ledger = completion?.ledger ?? ledgers.at(-1) ?? null
   const info = {
     ...turn,
-    command, outcome, elapsedMs, responses, ledger,
+    command, commandFinal, commandSource, outcome, elapsedMs, responses, ledger,
     counts: {
       responses: responses.length,
       toolCalls: responses.reduce((n, r) => n + (Array.isArray(r.calls) ? r.calls.length : 0), 0),
@@ -182,7 +185,8 @@ function fmtDetail(event) {
   switch (event.type) {
     case 'turn_context':
       return `回合上下文：autoVad=${event.autoVad} inherited=${event.inherited} maxTokens=${event.maxTokens} tools=${(event.tools ?? []).join(', ')}`
-    case 'command_text': return `用户命令（ASR 定稿）：\n> ${String(event.text ?? '').replace(/\n/g, '\n> ')}`
+    case 'command_draft': return `指令识别草稿：${oneLine(event.text, 500)}`
+    case 'command_text': return `用户指令（${event.final === false ? 'ASR 未定稿，草稿回退' : 'ASR 定稿'}${event.source ? ' / ' + event.source : ''}）：\n> ${String(event.text ?? '').replace(/\n/g, '\n> ')}`
     case 'audio_committed': return `语音提交：phase=${event.phase} steps=${event.steps} manual=${event.manualCommit} autoVad=${event.autoVad} frame=${event.frameId ?? '-'}`
     case 'model_generation_started': return `模型开始生成：responseId=${event.responseId ?? '-'} steps=${event.steps} phase=${event.phase}`
     case 'model_response': {
@@ -273,7 +277,7 @@ export function reportMarkdown(turns, files, { full = false, generatedAt = new D
     const o = s.outcome
     lines.push(`### 命令 #${turn.commandSeq ?? '?'} · ${short(turn.runId)} · ${short(turn.turnId)} · ${turn.model ?? '?'}`, '')
     if (s.inherited) lines.push('- 本回合继承了未完成的清单/上下文。')
-    lines.push(`- 用户命令：${s.command ? '“' + oneLine(s.command, 500) + '”' : '（尚未收到 ASR 定稿）'}`)
+    lines.push(`- 用户命令：${s.command ? '“' + oneLine(s.command, 500) + '”' + (s.commandFinal === false ? '（ASR 临时识别，未收到定稿）' : '') : '（尚未收到 ASR 转写）'}`)
     lines.push(`- 结果：${o ? `**${o.status}** — ${oneLine(o.message, 500)}` : '（诊断中未看到完成/结束记录）'}`)
     lines.push(`- 耗时：${fmtSeconds(s.elapsedMs)}；模型响应 ${s.counts.responses}；工具调用 ${s.counts.toolCalls}；动作尝试 ${s.counts.actionAttempts}；拦截/错误 ${s.counts.actionErrors}；纠正 ${s.counts.corrections}`)
     if (s.ledger?.steps?.length) {
