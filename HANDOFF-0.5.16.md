@@ -1,6 +1,6 @@
 # Skydive Self 0.5.16 配置功能与验证交接
 
-更新：2026-12-23 · Windows x64 · 本地候选版，未提交、未推送。
+更新：2026-12-23 · Windows x64 · 已提交并推送至 `main`（`fbffac4`）。
 
 后续进度统一维护在仓库根目录 `IMPROVEMENT-BOARD.md`，并同步到 [GitHub Issue #1](https://github.com/flew-345/skydive-self/issues/1)。2026-12-23 已加入真实 Qwen3.8 Flash WebRTC 合成探针 `tools/probe-webrtc.mjs`；探针确认连续音视频和 VAD 对话可用，同时发现工具 `function_call_output + response.create` 续答不会带入等待期间的新视频帧，因此 0.5.16 默认主链路仍保留 WebSocket，详细证据与升级决策见工作区 `docs/skydive-self-realtime-options-2026-12-23.md`。
 
@@ -64,4 +64,4 @@
 - 保存只做格式校验，不做在线握手或付费探测；若需更友好的首次配置，可后续加“测试连接”按钮，但必须明确会产生少量的请求/额度。
 - 没有在另一台干净 Windows 机器上手工安装验证；打包版只在隔离 Electron 冒烟中用假凭证/假 WebSocket 验证。
 - 旧的 Plus 模型价格/能力差异未改；用户主动选择 Plus 才使用旧模型。官方控制台菜单可能随阿里云更新，本交接记录的是 2026-12-23 官方帮助文档路径。
-- 本版未提交、未推送；`release/` 继续由 `.gitignore` 排除。后续若提交，commit body 必须列出模型选择/空间配置行为、Key 保留与隐私影响、98 项测试/23 回放/视觉探针/打包 smoke 结果，以及未实连和未干净机验证项。
+- 本版已提交并推送至 `main`（`fbffac4`）；`release/` 继续由 `.gitignore` 排除。提交说明已列出模型选择/空间配置行为、Key 保留与隐私影响、98 项测试/23 回放/视觉探针/打包 smoke 结果，以及未实连和未干净机验证项。

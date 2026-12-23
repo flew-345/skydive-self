@@ -1,7 +1,7 @@
 # Skydive Self 改进看板
 
 > 这是长期维护的开发路线与进度单一入口。源码、聊天记录和临时测试都不能替代这里的状态更新。  
-> 当前基线：本地 **0.5.16** 配置界面工作区；GitHub `main` 已推送 **0.5.15**（`1e53ee4`）。  
+> 当前基线：GitHub `main` 已推送 **0.5.16**（`fbffac4`，模型选择/业务空间配置）。  
 > 最后更新：2026-12-23（Asia/Shanghai）。  
 > GitHub 跟踪 Issue：[#1 — 实时 WebRTC 全双工与代理行动架构改进看板](https://github.com/flew-345/skydive-self/issues/1)。
 
@@ -34,7 +34,7 @@
 |---|---|---|
 | 单实时模型语音桌面助手、语义VAD、工具调用闭环、任务清单/纠偏/遥测 | DONE（0.5.15） | `HANDOFF-0.5.15.md`、`qwen.mjs`、`task-ledger.mjs` |
 | 候选区域预检、像素/光标/动画隔离、弱证据不假报完成 | DONE（0.5.15；合成验收94项/23回放） | `vision.mjs`、`screen-effect.mjs`、`task-progress.mjs`、`tests/` |
-| 模型选择/业务空间配置、Key保留切换 | DONE（0.5.16本地） | `HANDOFF-0.5.16.md`、`model-config.mjs`、`tests/model-config.test.mjs` |
+| 模型选择/业务空间配置、Key保留切换 | DONE（0.5.16） | `HANDOFF-0.5.16.md`、`model-config.mjs`、`tests/model-config.test.mjs` |
 | Qwen3.8 Flash WebRTC 小样本技术探针（合成720p/2fps+合成语音） | DONE（探针层） | `tools/probe-webrtc.mjs`、`tools/webrtc-probe.html`、本文件 §3.1 |
 
 ## 3. 当前主线与阻塞
@@ -94,7 +94,7 @@
 | QA-01 | `npm run build` + `test:replay` + `test:vision` 保持通过 | DONE（最近：98/98、23 CHECK0、动态探针通过） | 每次提交须重跑；新增RTC代码需新增单测，不减少原测试 |
 | QA-02 | 真实API RTC小样本可复现探针 | DONE | `tools/probe-webrtc.mjs`需配置local key/workspace；合成canvas/合成wav，默认不上传真实桌面。**不是CI/离线测试**，会产生少量费用 |
 | QA-03 | 真实桌面/真实麦克风/真实应用验收 | TODO | 真实网易云、浏览器视频、表单、图标、弹窗、托盘、会议共享；合成页不能代替；需量化成功率/时延/误拦截/误报完成 |
-| QA-04 | 打包版与源码一致+冒烟 | DONE（0.5.16候选包，未推送） | `release/0.5.16` 安装包/便携版/SHA256已生成、包内源码校验、打包smoke通过；RTC探针尚未打包不宣称可用 |
+| QA-04 | 打包版与源码一致+冒烟 | DONE（0.5.16已推送） | `release/0.5.16` 安装包/便携版/SHA256已生成、包内源码校验、打包smoke通过；RTC探针尚未打包不宣称可用 |
 
 ## 4. 决策记录（保留原因，避免反复踩坑）
 
