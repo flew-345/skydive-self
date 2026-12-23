@@ -1,8 +1,8 @@
-# Skydive Self 0.5.16
+# Skydive Self 0.5.17
 
 Windows x64 中文语音桌面助手。使用千问实时听取语音、观察主屏并操作本机，支持双行字幕、虚拟光标和随时打断。
 
-[0.5.16 配置说明与交接](HANDOFF-0.5.16.md) · [0.5.15 测试与交接](HANDOFF-0.5.15.md) · [0.5.14 测试与交接](HANDOFF-0.5.14.md) · [0.5.13 测试与交接](HANDOFF-0.5.13.md) · [开发交接](HANDOFF.md) · [0.5.12 详细交接与计划](HANDOFF-0.5.12.md) · [后续计划](ROADMAP.md) · [真实千问测试](BENCHMARK-0.5.3.md) · [Windows 交付说明](DELIVERY.md)
+[0.5.17 诊断说明与交接](HANDOFF-0.5.17.md) · [0.5.16 配置说明与交接](HANDOFF-0.5.16.md) · [0.5.15 测试与交接](HANDOFF-0.5.15.md) · [0.5.14 测试与交接](HANDOFF-0.5.14.md) · [0.5.13 测试与交接](HANDOFF-0.5.13.md) · [开发交接](HANDOFF.md) · [0.5.12 详细交接与计划](HANDOFF-0.5.12.md) · [后续计划](ROADMAP.md) · [真实千问测试](BENCHMARK-0.5.3.md) · [Windows 交付说明](DELIVERY.md)
 
 首次打开配置面板，选择模型并填入自己的阿里云百炼北京地域 API Key。选择 **Qwen 3.8 Flash（推荐）** 时必须同时填写与该 API Key 对应的北京业务空间 ID（形如 `llm-…` 或 `ws-…`）；选择 **Qwen 3.5 Plus（旧版）** 不需要业务空间。保存后 API Key 用 Windows 加密存储在本机用户目录的 `qwen.key`，模型和业务空间分别写入同目录的 `qwen.model`、`qwen.workspace`；重启和升级时自动读取。悬浮条上的小徽标显示当前生效模型，点徽标或钥匙可以重新配置；已保存密钥时 API Key 留空即可只修改模型/业务空间，取消会保留原配置。旧版仅配置了业务空间或仅配置了 Key 的安装继续兼容；环境变量 `SKYDIVE_QWEN_MODEL`、`SKYDIVE_QWEN_WORKSPACE_ID` 仍可覆盖本机文件。
 
