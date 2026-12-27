@@ -41,6 +41,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
     }
 
     $depthLimited = $false
+    $readFailed = $false
     $visited = 0
     while ($queue.Count -gt 0 -and $nodes.Count -lt $maxNodes -and $visited -lt 2000 -and $stopwatch.ElapsedMilliseconds -lt $budget) {
       $entry = $queue.Dequeue()
@@ -51,7 +52,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
         $name = [string]$current.Name
         $rect = $current.BoundingRectangle
         $finite = ($rect.X -eq $rect.X) -and ($rect.Y -eq $rect.Y) -and ($rect.Width -eq $rect.Width) -and ($rect.Height -eq $rect.Height)
-        if (($name -or $current.ControlType -eq [System.Windows.Automation.ControlType]::Button) -and -not $current.IsOffscreen -and -not $rect.IsEmpty -and $finite -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
+        if (($name -or $current.ControlType -eq [System.Windows.Automation.ControlType]::Button -or $current.ControlType -eq [System.Windows.Automation.ControlType]::Slider) -and -not $current.IsOffscreen -and -not $rect.IsEmpty -and $finite -and $rect.Width -gt 0 -and $rect.Height -gt 0) {
           $nodes.Add([pscustomobject]@{
             name = $name
             type = ($current.ControlType.ProgrammaticName -replace '^ControlType\.', '')
@@ -60,10 +61,11 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             y = [int][Math]::Round($rect.Y)
             w = [int][Math]::Round($rect.Width)
             h = [int][Math]::Round($rect.Height)
+            focused = [bool]$current.HasKeyboardFocus
             enabled = [bool]$current.IsEnabled
           }) | Out-Null
         }
-      } catch {}
+      } catch { $readFailed = $true }
 
       if ($entry.depth -ge $maxDepth) { $depthLimited = $true }
       if ($entry.depth -lt $maxDepth -and $stopwatch.ElapsedMilliseconds -lt $budget) {
@@ -73,7 +75,7 @@ while (($line = [Console]::In.ReadLine()) -ne $null) {
             $queue.Enqueue([pscustomobject]@{ element = $child; depth = $entry.depth + 1 })
             $child = $walker.GetNextSibling($child)
           }
-        } catch {}
+        } catch { $readFailed = $true }
       }
     }
 

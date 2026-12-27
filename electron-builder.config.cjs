@@ -4,16 +4,17 @@ const runtime = process.env.SKYDIVE_ELECTRON_DIST
 
 module.exports = {
   appId: 'local.skydive.self',
-  productName: 'Skydive Self',
+  productName: 'skydive-self deepseek版',
   win: {
     icon: 'assets/icon.ico',
     target: ['nsis', 'portable'],
-    artifactName: 'Skydive-Self-${version}-${arch}.${ext}',
+    artifactName: '${productName}-${version}-${arch}.${ext}',
     signAndEditExecutable: false,
   },
   directories: { output: 'release' },
-  files: ['src/**/*', 'package.json', 'README.md'],
-  asarUnpack: ['node_modules/koffi/**', 'src/native/uia-helper.ps1'],
+  // Match DS6-R1's resources/app layout for native capture workers and UIA.
+  asar: false,
+  files: ['src/**/*', 'assets/icon.ico', 'package.json', 'README.md'],
   ...(runtime && fs.existsSync(runtime) ? { electronDist: runtime } : {}),
   nsis: {
     oneClick: false,
@@ -21,5 +22,5 @@ module.exports = {
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
   },
-  portable: { artifactName: 'Skydive-Self-${version}-portable.${ext}' },
+  portable: { artifactName: '${productName}-${version}-portable.${ext}' },
 }
