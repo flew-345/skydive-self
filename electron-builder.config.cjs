@@ -12,7 +12,7 @@ module.exports = {
     signAndEditExecutable: false,
   },
   directories: { output: 'release' },
-  // Match DS6-R1's resources/app layout for native capture workers and UIA.
+  // Keep the resources/app layout for native capture workers and UIA.
   asar: false,
   files: ['src/**/*', 'assets/icon.ico', 'package.json', 'README.md'],
   ...(runtime && fs.existsSync(runtime) ? { electronDist: runtime } : {}),

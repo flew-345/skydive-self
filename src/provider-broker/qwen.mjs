@@ -551,7 +551,8 @@ export class QwenTurn {
         }
       }
       const spoken=this.job.contextMemory.spoken()
-      this.log('desktop_request',{model:desktopModel,images:ds.images.length,steps:this.steps,count:spoken.length})
+      this.log('desktop_request',{model:desktopModel,images:ds.images.length,steps:this.steps,count:spoken.length,
+        frameId:this.frame?.frameId,width:ds.screenSize?.width,height:ds.screenSize?.height,scale:this.frame?.scaleFactor})
       const mode=this.pendingVoiceEdit?'edit':this.job.active?'current':
         this.manager?.current?.uncertain?'uncertain':this.waiting&&this.waiting===this.manager?.current?'question':'new'
       ds.decide(this.sessionOptions(false),state,spoken,mode).then(response=>{

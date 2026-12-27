@@ -456,7 +456,7 @@ async function launch() {
   const run=Date.now()
   journal=dialogueLog(app.getPath('userData'),run)
   log=eventLog(app.getPath('userData'),run)
-  log('startup',{reason:'semantic_tasks',strategy:'deepseek_desktop',version:60761,auto:!!feed.evidence&&!process.argv.includes('--no-auto-context')})
+  log('startup',{reason:'semantic_tasks',strategy:'deepseek_desktop',version:60762,auto:!!feed.evidence&&!process.argv.includes('--no-auto-context')})
   keyPath = path.join(app.getPath('userData'), 'qwen.key')
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     callback(Boolean(activeKey && alive(panel) && wc === panel.webContents && permission === 'media'

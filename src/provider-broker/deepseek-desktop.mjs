@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { defaultAxes } from './realtime-tools.mjs'
+import { axisGuide, describeAxes, encodedSize } from './desktop-coordinates.mjs'
 export const desktopModel='deepseek-v4.1-flash'
 
 // The existing task manager owns the goal and revisions. No secondary planner.
@@ -13,6 +15,7 @@ export class Desktop {
   reset(){
     this.stop()
     this.actions=[];this.context=[];this.images=[];this.lastImages=[]
+    this.screenSize=undefined
     this.committed=null;this.voice=false;this.transcript=undefined
     this.abort=new AbortController()
   }
@@ -24,6 +27,9 @@ export class Desktop {
       return false
     }
     if(type==='input_image_buffer.append'){
+      // The newest full screen comes after any history, zoom or comparison.
+      // Replacing even with undefined prevents stale dimensions on a bad header.
+      this.screenSize=encodedSize(d.image)
       if(this.images.at(-1)!==d.image)this.images.push(d.image)
       if(this.images.length>4)this.images.splice(1,1)
       return true
@@ -69,6 +75,7 @@ export class Desktop {
       // Shared session templates must not be mutated across turns.
       const f=t.function,p=f.parameters
       const properties={...p.properties}
+      describeAxes(properties)
       if(spokenInOrder.length && spokenInOrder[0].length<=1200 && mode!=='uncertain')delete properties.goal
       if(mode==='question' && p.properties.answer){
         // Only a pending clarification needs a relationship decision. It is
@@ -81,7 +88,8 @@ export class Desktop {
       if(mode!=='edit')delete properties.answer
       return {...t,function:{...f,parameters:{...p,properties}}}
     })
-    const instructions=session.instructions.replace('听原声','理解语音转写')+
+    const axes=this.screenSize?axisGuide(this.screenSize):defaultAxes
+    const instructions=session.instructions.replace(defaultAxes,axes).replace('听原声','理解语音转写')+
       ' 只按最新回执解释本轮附图。选中不等于对象消失。recentClicks 是本窗口近期点击：aim 估计点、dispatched 派发点、cursor 派发后光标、local 局部变化、nearby 附近旧操作编号，不能证明是同一对象。无新依据先看结果，勿反复开关同一入口或试点无关位置。'+
       ' 用户已授权打开明确指定的应用、当前尚未进入它时，首选直接 open_apps，不要用猜测的图标试探。已在目标应用内就接着操作；要求操作现有特定窗口、标签或图标时尊重原要求，勿新开。'+
       ' 回执中的 returnedToPriorWindow 仅表示两次点击后切回原窗口。若在来回切换且目标没进展，结合当前全屏换路径，不要重复试点。'+
