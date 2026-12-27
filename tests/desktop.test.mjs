@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { capturePrimary, perform, frameSize, pointOnDisplay } from '../src/main/desktop.mjs'
+import { capturePrimary, perform, frameSize, pointOnDisplay, encodeFrame } from '../src/main/desktop.mjs'
 
 const bounds={x:0,y:0,width:1440,height:900}
 const screen={getCursorScreenPoint:()=>({x:100,y:100}),getPrimaryDisplay:()=>({bounds,id:5,scaleFactor:2}),getAllDisplays:()=>[{},{}]}
@@ -20,6 +20,34 @@ test('selects primary screen at high DPI and fits JPEG byte budget',async()=>{
   assert.deepEqual(pointOnDisplay(bounds,1000,1000),{x:1439,y:899})
   await assert.rejects(capturePrimary(screen,{getSources:async()=>[{display_id:'2'}]}, {foreground:()=>123}))
 })
+test('only an oversized outgoing copy is reduced and subsequent reads use the encoded result',async()=>{
+  const sizes=[]
+  function bitmap({width,height}){
+    return {isEmpty:()=>false,getSize:()=>({width,height}),
+      resize:size=>{sizes.push(size);return {...bitmap(size),toBitmap:()=>Buffer.alloc(160*90*4)}},
+      toJPEG:q=>width>=1728||q>22?Buffer.alloc(210000):Buffer.from('fits')}
+  }
+  const raw=bitmap({width:2880,height:1800})
+  const frame=await capturePrimary(screen,{getSources:async()=>[{display_id:'5',thumbnail:raw}]},{foreground:()=>1},true)
+  assert.equal(frame.raw,raw)
+  assert.equal(frame.reduced,undefined)
+  assert.equal(Buffer.from(frame.image,'base64').toString(),'fits')
+  assert.equal(frame.reduced,true)
+  assert.deepEqual([frame.jpegBytes,frame.jpegQuality,frame.encodeAttempts],[4,22,7])
+  const small=sizes.at(-1)
+  assert.ok(small.width<1728 && Math.abs(small.width/small.height-1.6)<.002)
+  assert.equal(frame.image,frame.image)
+  assert.equal(sizes.length,3)
+  assert.deepEqual(raw.getSize(),{width:2880,height:1800})
+})
+test('a broken encoder or a resize that makes no progress cannot loop',()=>{
+  let calls=0
+  const raw={isEmpty:()=>false,getSize:()=>({width:1920,height:1080}),
+    resize:()=>({...raw}),toJPEG:()=>{calls++;return Buffer.alloc(200000)}}
+  assert.throws(()=>encodeFrame(raw),/Frame too large/)
+  assert.equal(calls,7)
+  assert.throws(()=>encodeFrame({...raw,toJPEG:()=>Buffer.alloc(0)}),/Frame too large/)
+})
 test('click shows pointer at matching position, abort during preview prevents input',async()=>{
   const frame={id:5,bounds,foreground:123,time:Date.now()}
   const seen=[]
@@ -29,7 +57,7 @@ test('click shows pointer at matching position, abort during preview prevents in
     pointer:p=>seen.push(p),signal:controller.signal}
   const action={name:'click',x:500,y:500}
   await perform(action,frame,args)
-  assert.deepEqual(seen.slice(-4),[{x:720,y:450},{x:720,y:450,click:false},{x:720,y:450,click:true},'click'])
+  assert.deepEqual(seen.slice(-3),[{x:720,y:450},'click',{x:720,y:450,click:true}])
   const length=seen.length
   const task=perform(action,frame,args)
   controller.abort()

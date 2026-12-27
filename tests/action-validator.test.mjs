@@ -10,10 +10,11 @@ test('validates a bounded click and rejects stale frame actions', () => {
 
 test('limits keys, text and unknown actions', () => {
   assert.equal(validateAction({ name: 'key', key: 'ENTER' }, { width: 1, height: 1 }).ok, true)
-  for (const key of ['CTRL+C', 'CTRL+V', 'CTRL+A', 'CTRL+Z', 'CTRL+S', 'CTRL+F', 'TAB', 'SHIFT+TAB', 'ESC', 'PAGEUP', 'PAGEDOWN', 'CTRL+HOME']) {
+  for (const key of ['CTRL+C', 'CTRL+V', 'CTRL+A', 'CTRL+Z', 'CTRL+S', 'CTRL+F', 'TAB', 'SHIFT+TAB', 'PAGEUP', 'PAGEDOWN', 'CTRL+HOME']) {
     assert.equal(validateAction({ name: 'key', key }, { width: 1, height: 1 }).ok, true, key)
   }
   assert.equal(validateAction({ name: 'key', key: 'ctrl + c' }, { width: 1, height: 1 }).action.key, 'CTRL+C')
+  assert.equal(validateAction({ name: 'key', key: 'ESC' }, { width: 1, height: 1 }).ok, false)
   assert.equal(validateAction({ name: 'key', key: 'CTRL+W' }, { width: 1, height: 1 }).ok, false)
   assert.equal(validateAction({ name: 'key', key: 'WIN+R' }, { width: 1, height: 1 }).ok, false)
   assert.equal(validateAction({ name: 'type', text: 'x'.repeat(4001) }, { width: 1, height: 1 }).ok, false)
