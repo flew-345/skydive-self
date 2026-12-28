@@ -42,4 +42,4 @@ export function recoveryContext(task,goal) {
     recentFailures:task.failures.slice(-4)}
 }
 
-export const redirect='核对原目标与已完成部分，放弃反复失败的操作。根据画面选另一入口、悬停查看提示、滚动或使用允许的快捷键。不要重发结果不明的输入或提交，不要绕过校验。目标不唯一或仍无把握时用 ask 说明具体卡点。'
+export const redirect='根据已尝试的操作、真实反馈和当前画面，自己选择合适的方法。不要重发结果未知的输入或绕过校验。'

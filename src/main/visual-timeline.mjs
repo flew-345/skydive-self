@@ -2,6 +2,7 @@ import {Worker} from 'node:worker_threads'
 import {fileURLToPath} from 'node:url'
 import {changedFraction} from '../agent/work-state.mjs'
 import {references,transition} from './temporal-note.mjs'
+import {lookbackMs} from '../agent/history-window.mjs'
 
 function open(){
   const path=fileURLToPath(new URL('../native/temporal-worker.cjs',import.meta.url))
@@ -28,6 +29,8 @@ export class VisualTimeline{
     const old=this.worker
     this.worker=this.running=this.pending=this.query=this.bookmark=null
     this.pendingEvents=[]
+    this.index=[]
+    this.offered=null
     this.lastNotice=this.changedTarget=undefined
     this.scope=this.log=null
     this.failed=false
@@ -103,7 +106,7 @@ export class VisualTimeline{
         if(!e.stable&&!e.single)continue
         if(e.stable)this.stats.transientCount++
         else this.stats.singleCount++
-        while(this.pendingEvents.length && (this.pendingEvents.length>=144||e.until-this.pendingEvents[0].until>12000)){
+        while(this.pendingEvents.length && (this.pendingEvents.length>=144||e.until-this.pendingEvents[0].until>lookbackMs)){
           this.pendingEvents.shift()
           this.stats.evictedCount++
         }
@@ -173,7 +176,7 @@ export class VisualTimeline{
       }catch{this.emit('center_skip',{clickId,reason:'crop'})}
     })
   }
-  take(memory,reference,current){
+  take(memory,reference,current,revision){
     // Only observations completed before this normal tool reply are eligible.
     // The popup may have appeared during inference, before the actual click.
     if(!this.notify||!this.inScope(memory,reference,current)||this.lastNotice===current.frameId)return
@@ -188,7 +191,7 @@ export class VisualTimeline{
     let extra
     if(this.options.transitions&&ids.length<this.options.limit){
       const age=(current.visualTime??current.time)-previous?.at
-      if(previous?.id===reference.frameId&&previous.before<current.frameId&&age>=0&&age<=memory.maxAge&&
+      if(previous?.id===reference.frameId&&previous.before<current.frameId&&age>=0&&age<=Math.min(lookbackMs,memory.maxAge)&&
         !ids.includes(previous.id)&&memory.samples.some(s=>s.frameId===previous.id&&s.at===previous.at)){
         extra={id:previous.id,age,clickId:previous.clickId,text:'发出操作前，原估计点附近画面已变化。若要核对原对象，可用 look 的 lookback="event'+previous.id+'" 回看当时的全屏。变化原因未知。'}
       }else extra=transition(memory.samples,reference,current,ids)
@@ -196,8 +199,18 @@ export class VisualTimeline{
     if(!note&&!extra)return
     if(extra)ids.push(extra.id)
     this.lastNotice=current.frameId
-    this.bookmark={ids,id:note?.ids.length===1?note.ids[0]:ids.length===1?ids[0]:undefined,
-      reference:current.frameId}
+    // The alias "event" is still local to a single bookmark. Keep exact
+    // numeric references across decisions, without extending pixel lifetime.
+    const records=note?.events.slice()??[]
+    if(extra)records.push({id:extra.id,at:(current.visualTime??current.time)-extra.age,
+      kind:extra.clickId?'beforeInput':'beforeChange'})
+    this.index=this.index.filter(e=>e.revision===revision&&!ids.includes(e.id))
+      .concat(records.map(e=>({...e,revision}))).slice(-12)
+    // A later rearrangement can obscure what changed between adjacent views.
+    // Keep the measured end frame available to the passive image selector.
+    const ends=records.filter(e=>e.kind==='transient').map(e=>e.end)
+    this.bookmark={ids,ends,id:note?.ids.length===1?note.ids[0]:ids.length===1?ids[0]:undefined,
+      reference:current.frameId,revision}
     if(extra)this.emit('visual_transition',{frameId:extra.id,latestId:current.frameId,
       historyAge:extra.age,score:extra.change,clickId:extra.clickId,kind:extra.clickId?'target':'transition'})
     this.stats.noticeCount++
@@ -215,9 +228,35 @@ export class VisualTimeline{
     if(this.bookmark?.reference===reference.frameId && this.inScope(memory,reference,current))
       this.bookmark.reference=current.frameId
   }
-  eventFrame(memory,reference,current,key='event'){
-    if(!this.inScope(memory,reference,current)||this.bookmark?.reference!==reference.frameId)return
-    if(key==='event')return this.bookmark.id
-    return this.bookmark.ids.find(id=>key==='event'+id)
+  // A passive projection must not consume an offer or change recall permissions.
+  retained(memory,frame,revision){
+    if(!this.notify||!Number.isSafeInteger(revision)||!this.inScope(memory,frame,frame))return []
+    const now=frame.visualTime??frame.time
+    return this.index.filter(e=>e.revision===revision&&now>=e.at&&now-e.at<=Math.min(lookbackMs,memory.maxAge)&&
+      e.id<=frame.frameId&&memory.samples.some(s=>s.frameId===e.id&&s.at===e.at))
+  }
+  // Expose only a small chronological subset which can actually be retrieved
+  // from this surface. A previous packet's list never authorizes a later read.
+  available(memory,frame,revision){
+    this.offered=null
+    if(!this.notify||!Number.isSafeInteger(revision)||!this.inScope(memory,frame,frame))return
+    this.index=this.retained(memory,frame,revision)
+    if(!this.index.length)return
+    const now=frame.visualTime??frame.time
+    const sorted=this.index.slice().sort((a,b)=>a.at-b.at)
+    const selected=sorted.length>4?[sorted[0],...sorted.slice(-3)]:sorted
+    this.offered={reference:frame.frameId,revision,ids:selected.map(e=>e.id)}
+    return selected.map(e=>({lookback:'event'+e.id,ageMs:Math.round(now-e.at),kind:e.kind,regions:e.regions?.slice()}))
+  }
+  eventFrame(memory,reference,current,key='event',revision){
+    if(!this.inScope(memory,reference,current))return
+    const mark=this.bookmark
+    if(mark?.reference===reference.frameId&&mark.revision===revision){
+      if(key==='event')return mark.id
+      const id=mark.ids.find(id=>key==='event'+id)
+      if(id!==undefined)return id
+    }
+    if(this.offered?.reference===reference.frameId&&this.offered.revision===revision)
+      return this.offered.ids.find(id=>key==='event'+id)
   }
 }

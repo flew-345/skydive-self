@@ -68,6 +68,7 @@ const events={voice_routing:'后台判断语音相关性',voice_queued:'原声�
   advisor_followup:'千问后续决定',review:'核对结果',
   review_unresolved:'分歧未解决',context_rebuild:'重建会话',rotate:'轮换会话',transport_lost:'连接中断',
   service_error:'服务异常',capture_failure:'截图异常',progress_continue:'继续执行',recovery:'恢复策略',
+  desktop_retry:'主控重新取图',desktop_recovered:'主控重试收到回复',desktop_error:'主控请求错误',
   click_prepare:'准备点击',dispatch:'操作请求',visual_refresh:'刷新画面',response:'收到模型回复',waiting_answer:'等待回答',end:'停止'}
 export function describeStop(rows){
   const last=rows.at(-1)
@@ -82,8 +83,10 @@ export function describeStop(rows){
       r.event==='probe_end'?(r.stage==='prefix'?'句首':r.stage==='whole'?'整段':''):'',
       r.probeId!=null?'采集 '+r.probeId:'',r.speechId!=null?'交付 '+r.speechId:'',
       r.errorGroup!=null?'错误分组 '+r.errorGroup:'',r.retryable?'可恢复':'',
+      r.event?.startsWith('desktop_')?[r.stage,r.elapsed!=null?r.elapsed+' ms':''].filter(Boolean).join(' '):'',
       ['visual_context','context_appended','context_rebuilt','context_kept'].includes(r.event)?r.kind:'',
       r.event==='context_rebuilt'?'历史 '+(r.previousId??'不可用')+' → 当前 '+r.latestId:'',
+      r.event==='desktop_request'&&r.tile1!=null?'历史 '+[r.tile1,r.tile2,r.tile3,r.tile4].filter(Number.isFinite).join('、')+' → 当前 '+r.frameId:'',
       r.event==='effect_window'?'帧 '+[r.frameId,r.beforeId,r.afterId].join(' → '):'',r.httpStatus,r.closeCode,r.providerCode,r.detail,requestDescription(r)].filter(Boolean).join(' '),
     r.duration!=null?r.duration+' ms':r.event==='speech_barrier'?r.ms+' ms':''].filter(Boolean).join(' '))
   return lines.join('\r\n')+'\r\n'

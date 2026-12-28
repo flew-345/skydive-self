@@ -1,0 +1,148 @@
+import {DecisionAuthority} from './decision-authority.mjs'
+import {TurnContext} from './turn-context.mjs'
+import {TaskProgress,requestsAction} from './task-progress.mjs'
+
+// This is the durable (in-process) owner of progress. Never retain a socket,
+// screenshot, audio buffer, or a reference to an Electron window here.
+export class TaskSession {
+  contextMemory=new TurnContext()
+  goal=''
+  direct=false
+  get active(){return this.direct||!!this.goal}
+  status='draft'
+  question=''
+  steps=0
+  task=new TaskProgress()
+  trail=[]
+  authority=new DecisionAuthority()
+  uncertain=false
+  anchor=null
+  bind(){
+    this.authority.resetIdle()
+    this.task.epoch=(this.task.epoch??0)+1
+    this.task.advice=null
+    return this.task.epoch
+  }
+  remember(record){
+    this.trail.push(record)
+    if(this.trail.length>16)this.trail.shift()
+  }
+  revise(changes){
+    this.authority.resetIdle()
+    const t=this.task
+    for(const text of changes)t.work.supplement(text)
+    // Preserve observation history, launch state and non-replay markers.
+    this.question=''
+    t.dialogueReview=null
+    t.lastHelp=undefined
+    t.lastRepairAt=0
+    t.rejected=t.warned=false
+    t.advice=null
+    t.stalled=t.idle=t.replans=0
+    t.reviewedAt=-1
+    t.reviewEvidence=null
+  }
+  answer(text){
+    this.revise([text])
+    this.task.work.inputFocus=''
+    this.status='running'
+  }
+  context(){
+    return {goal:this.goal,question:this.question||undefined,steps:this.steps,recent:this.trail.slice(-16),work:this.task.work.view(),
+      lastInputUncertain:this.uncertain}
+  }
+}
+
+export class TaskManager {
+  constructor(now=Date.now) { this.now=now; this.sequence=0 }
+  recent=[]
+  // No media, unconfirmed conclusions or pending instructions in cross-task memory.
+  history(){
+    this.recent=this.recent.filter(r=>this.now()-r.time<600000)
+    return this.recent.slice(-4)
+  }
+  clear() {
+    this.recent=[]
+    this.saved?.contextMemory?.close()
+    if(this.saved)this.saved.bind()
+    this.saved=null
+    clearTimeout(this.expiry)
+  }
+  get current() {
+    if(this.saved && this.now()-this.saved.at>=600000)this.clear()
+    return this.saved
+  }
+  save(turn,status) {
+    const job=turn.job
+    if(turn.control || !job?.active || job.goal.length>1200 || job.task.epoch!==turn.ownerEpoch)return
+    if(!job.id){
+      if(!job.steps && !job.task.work.changes.length && !job.task.work.criteria.length &&
+         !requestsAction(job.goal) && !turn.hasTask)return
+      if(this.saved && this.saved!==job){
+        this.saved.contextMemory?.close()
+        this.saved.bind()
+      }
+      job.id=++this.sequence
+      this.saved=job
+    }
+    if(this.saved!==job)return
+    const frame=turn.frame
+    if(frame?.foreground)job.anchor={id:frame.id,foreground:frame.foreground}
+    job.uncertain=!!turn.inFlight
+    if(status==='complete' && job.status!=='complete'){
+      this.recent=[...this.history(),{time:this.now(),id:job.id,request:job.goal,
+        changes:job.task.work.changes.slice(-3),recent:job.trail.slice(-3)}].slice(-4)
+      job.contextMemory.close()
+    }
+    job.status=status
+    job.at=this.now()
+    clearTimeout(this.expiry)
+    this.expiry=setTimeout(()=>this.clear(),600000)
+    this.expiry.unref?.()
+    return job
+  }
+  // Revisions transfer execution authority without ending or copying the job.
+  revise(turn,changes){
+    if(turn.inFlight || !changes.length || turn.ownerEpoch!==turn.job.task.epoch)return
+    turn.hasTask=true
+    const job=this.save(turn,'running')
+    if(!job?.anchor?.foreground || job.uncertain)return
+    job.revise(changes)
+    return job
+  }
+  canAttach(job,epoch){
+    return !!job && this.current===job && job.task.epoch===epoch &&
+      job.status!=='complete' && !job.uncertain && !!job.anchor?.foreground
+  }
+  describe() {
+    const m=this.current
+    if(!m) return '当前没有可回顾的任务。'
+    if(m.status==='ask')return '等待你的回答。'+m.question
+    const open=m.task.work?.openGoals
+    const pending=open && open.revision===m.task.work.revision?open.items.map(item=>
+      item.replace(/sk-[\w.-]+/gi,'[密钥]').replace(/(?:密码|验证码|口令|密钥).*/,'敏感内容').slice(0,80)):m.task.remaining(m.goal)
+    const {strokes}=m.task.strokeStats
+    const state=m.status==='complete'?'已结束，结果以画面为准':m.status==='running'?'执行中':m.status==='thinking'?'正在思考':m.status==='unverified'?'结果待核实':m.status==='stalled'?'尚未取得进展':'已暂停'
+    const last=m.task.failures?.at(-1)
+    const cause={parameters:'操作参数未通过校验',location:'控件位置未确认',effect:'操作后画面没有明显变化',planning:'需要换一种操作路径',guard:'操作受到限制',execution:'输入结果未确认'}
+    const apps=m.task.launches.filter(Boolean).join('、')
+    const goal=(m.goal||'本轮语音操作').replace(/sk-[\w.-]+/gi,'[密钥]').replace(/(?:密码|验证码|口令|密钥).*/,'敏感内容').slice(0,130)
+    const changes=(m.task.work?.changes??[]).slice(-2).map(text=>text.replace(/^用户纠正：/,'')
+      .replace(/sk-[\w.-]+/gi,'[密钥]').replace(/(?:密码|验证码|口令|密钥).*/,'敏感内容').slice(0,80))
+    return '刚才的任务是「'+goal+'」。'+state+'。'+(changes.length?'已收到补充或纠正：'+changes.join('；')+'。':'')+(apps?'已确认窗口：'+apps+'。':'')+
+      (m.uncertain?'最后一步结果未知，请先核对画面。':('已记录 '+(m.task.activeSteps+m.task.launches.length)+' 步。'))+
+      (last && m.status!=='complete'?'最近遇到的问题：'+cause[last.kind]+'。':'')+
+      (m.task.work?.current && m.status!=='complete'?'当前阶段：'+m.task.work.current+'。':'')+
+      (strokes?'已画 '+strokes+' 笔。':'')+
+      (pending.length && m.status!=='complete'?'待核对：'+pending.slice(0,5).join('、')+'。':'')
+  }
+  resumeBlock() {
+    const m=this.current
+    if(!m) return '没有可恢复的任务，请重新说明目标。'
+    if(m.status==='ask')return '请直接回答刚才的问题。'+m.question
+    if(m.status==='complete') return '上一项任务已结束。需要再做一次时请明确说明目标。'
+    if(m.uncertain) return '上一步可能执行了一部分。请核对结果，并直接说明剩余步骤。'
+    if(!m.anchor?.foreground) return '缺少原窗口信息，请重新说明剩余步骤。'
+    return ''
+  }
+}

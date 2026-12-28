@@ -38,7 +38,7 @@ test('a recalled sample is a detached read-only preview, with no live input prop
   assert.equal(JSON.stringify(m.samples).includes('image'),false)
   assert.equal(JSON.stringify(m.stats()).includes('thumb'),false)
   assert.equal(m.recall('0.16',second,now).frameId,1010)
-  for(const request of [-1,13,null,[],{},'1s','',NaN,Infinity,'0x1','early','-0.2'])
+  for(const request of [-1,16,null,[],{},'1s','',NaN,Infinity,'0x1','early','-0.2'])
     assert.equal(m.recall(request,second,now),undefined)
 })
 
@@ -61,10 +61,10 @@ test('history eviction and the separate onset image share one byte budget at hig
     assert.ok(m.used<=40*1024*1024)
     assert.ok(m.samples.length<=96)
     assert.equal(m.samples.at(-1).at,at)
-    assert.ok(m.stats().historySpan<=12000)
+    assert.ok(m.stats().historySpan<=21000)
   }
   const now=frame(30000)
-  assert.ok(m.stats().historySpan>11000)
+  assert.ok(m.stats().historySpan>20000)
   assert.equal(m.recall('speech',now,now).frameId,0)
   assert.equal(m.recall('11',now,now).source,'history')
   m.remember(frame(60001))

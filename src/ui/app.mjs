@@ -45,7 +45,20 @@ function refreshModel(){
   $('workspaceBadge').textContent=flash?'3.8 必填 · 百炼控制台右上角查看':'3.5 可留空 · 使用默认接入点'
 }
 $('model').onchange=refreshModel
-sky.onPanel(({ open, saved, recording, model, workspace, override, effective }) => {
+const exitButtons = document.querySelectorAll('.close')
+function publishExitRegion(){
+  const button=document.querySelector('#bar:not([hidden]) .close, #setup:not([hidden]) .close')
+  if(!button)return sky.closeRegion(null)
+  const {x,y,width,height}=button.getBoundingClientRect()
+  sky.closeRegion({x,y,width,height,viewWidth:innerWidth,viewHeight:innerHeight})
+}
+const buttonLayout=new ResizeObserver(publishExitRegion)
+for(const button of exitButtons){
+  buttonLayout.observe(button)
+  button.onclick=()=>sky.close()
+}
+window.addEventListener('resize',publishExitRegion)
+sky.onPanel(({ open, saved, recording, model, workspace, override, effective, exitShortcut }) => {
   $('model').value=model
   $('workspace').value=workspace||''
   $('route').textContent=override?'环境优先 · '+effective:''
@@ -55,13 +68,14 @@ sky.onPanel(({ open, saved, recording, model, workspace, override, effective }) 
   $('recordDialogue').checked=!!recording
   $('bar').hidden = open
   $('setup').hidden = !open
+  for(const button of exitButtons)button.title=exitShortcut?'退出助手 (Ctrl+Shift+F11)':'退出助手'
+  publishExitRegion()
   $('back').hidden = !saved
   $('token').value = ''
   $('hint').className = ''
   $('hint').textContent = saved ? '密钥已保存。输入新密钥并保存后才会替换。' : hint
   if(open)$(saved?'model':'token').focus()
 })
-for (const button of document.querySelectorAll('.close')) button.onclick = () => sky.close()
 $('key').onclick = () => sky.settings(true)
 $('back').onclick = () => sky.settings(false)
 $('setup').onsubmit = async event => {

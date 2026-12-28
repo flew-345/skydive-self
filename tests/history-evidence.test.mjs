@@ -1,4 +1,5 @@
 import test from 'node:test'
+import {selectContext} from '../src/main/visual-context.mjs'
 import assert from 'node:assert/strict'
 import {EventEmitter} from 'node:events'
 import {analyze} from '../src/main/history-evidence.mjs'
@@ -23,6 +24,51 @@ function setup(t,opts={}){
   const add=(...args)=>{const f=frame(...args);feed.remember(f);return f}
   return {timeline,feed,m:feed.memory,owner,add}
 }
+test('a wait may bridge exactly two retained transitions without changing recall scope',t=>{
+  const {timeline,feed,m,owner,add}=setup(t)
+  owner.task={work:{revision:4}}
+  feed.record=true
+  const a=add(1);add(2,90);const b=add(3,90)
+  assert(timeline.take(m,a,b,4))
+  const ref=add(4,90);add(5,230);const c=add(6,230)
+  assert(timeline.take(m,ref,c,4))
+  const data={reference:ref,before:ref,current:c,action:{name:'wait'}}
+  const ids=(d=data)=>selectContext(feed,owner,d)?.frames?.map(s=>s.frameId)
+  assert.deepEqual(ids(),[1,4])
+  assert.deepEqual(timeline.bookmark.ids,[4])
+  assert.equal(timeline.offered,null)
+  assert.deepEqual(ids({...data,action:{name:'click',x:50,y:60}}),[4])
+  assert.deepEqual(ids({...data,drift:'target'}),[4])
+  assert.equal(ids({...data,current:{...c,foreground:3}}),undefined)
+  assert.equal(ids({...data,action:{name:'wait',target:'密码'}}),undefined)
+  const [first]=timeline.index
+  first.revision=3;assert.deepEqual(ids(),[4]);first.revision=4
+  first.kind='single';assert.deepEqual(ids(),[4]);first.kind='beforeChange'
+  first.at++;assert.deepEqual(ids(),[4]);first.at--
+  const image=m.samples[0]
+  m.samples[0]={...image,packet:m.samples.at(-1).packet};assert.deepEqual(ids(),[4])
+  m.samples[0]={...image,packet:m.samples.find(s=>s.frameId===4).packet};assert.deepEqual(ids(),[4])
+  m.samples[0]=image
+  timeline.index.push({id:2,at:200,kind:'beforeChange',revision:4})
+  assert.deepEqual(ids(),[4])
+  timeline.index.pop()
+  m.samples.shift();assert.deepEqual(ids(),[4])
+  assert.deepEqual(timeline.available(m,c,4).map(e=>e.lookback),['event4'])
+})
+
+test('broad changes omit stale landing crops but preserve explicit comparison and narrow detail',()=>{
+  const owner={},before=frame(1),current=frame(2,160)
+  Object.assign(before,{visualGeneration:1,raw:{}})
+  Object.assign(current,{visualGeneration:1,raw:{}})
+  const feed={memory:{generation:1,maxAge:15000,samples:[]},owner,record:true,latest:current}
+  const data={before,reference:before,current,effect:'changed',grounding:'model',action:{name:'click',x:300,y:350}}
+  assert.equal(selectContext(feed,owner,data),undefined)
+  assert.equal(selectContext(feed,owner,{...data,action:{...data.action,icon:'circle'}}).kind,'pair')
+  current.sample.fill(0);current.sample.fill(255,0,128)
+  assert.equal(selectContext(feed,owner,data).kind,'landing')
+  assert.equal(selectContext(feed,owner,{...data,effect:'unchanged'}).kind,'detail')
+})
+
 test('a sustained change presents the last pre-change frame even if the worker is busy',t=>{
   const {timeline,feed,m,owner,add}=setup(t)
   const a=add(1);add(2);add(3,180);const b=add(4,180)

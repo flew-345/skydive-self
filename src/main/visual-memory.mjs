@@ -1,11 +1,14 @@
 // Playback is deliberately separate from executable desktop frames. A sample
 // has no input coordinates, raw frame, or closure that retains a full capture.
-import {encodeFrame,encodeJpeg} from './desktop.mjs'
+import {encodeFrame,encodeJpeg} from '../vision/frame.mjs'
+import {archiveMs,lookbackMs} from '../agent/history-window.mjs'
 
 const MiB=1024*1024
 const onsetTolerance=800
 const queryTolerance=450
-const speechLifetime=60000
+// Beyond a minute only the task's one compressed preview may survive.
+// Its bytes remain charged even after the ordinary ring evicts the sample.
+const fullSpeechLifetime=60000
 
 function sameSurface(a,b){
   return !!a && !!b && a.id===b.id && a.foreground===b.foreground &&
@@ -45,7 +48,7 @@ export class VisualMemory {
     if(bytes>260*1024 || this.used+bytes>this.budget)return
     this.#speechJPEG={image,bytes,mark}
   }
-  constructor({budget=40*MiB,maxAge=12000,packed=false,maxFrames=packed?242:96,preview=thumbnail}={}){
+  constructor({budget=40*MiB,maxAge=archiveMs,packed=false,maxFrames=packed?242:96,preview=thumbnail}={}){
     Object.assign(this,{budget,maxAge,maxFrames,preview,packed})
     this.samples=[]
     this.hot=[]
@@ -81,7 +84,10 @@ export class VisualMemory {
     return this.bytes+this.hotBytes+(this.#speechJPEG?.bytes??0)+(this.marker&&!this.samples.includes(this.marker)?this.marker.bytes:0)
   }
   trim(at){
-    if(at-this.onset>speechLifetime)this.marker=this.onset=undefined
+    if(at-this.onset>fullSpeechLifetime){
+      this.#speechJPEG=undefined
+      if(!this.marker?.packet)this.marker=this.onset=undefined
+    }
     if(this.#speechJPEG && (this.#speechJPEG.mark!==this.marker || this.used>this.budget))
       this.#speechJPEG=undefined
     while(this.samples.length && at-this.samples[0].at>this.maxAge)
@@ -154,12 +160,15 @@ export class VisualMemory {
   }
   // Resolve an exact pair lazily. These encoded pixels never enter the
   // action dispatcher. Never span a missing sample, long gap or new scope.
-  evidencePair(id,latest){
+  evidencePair(id,latest,source){
     if(latest?.visualGeneration!==this.generation || !sameSurface(surface(latest),this.scope))return
     const now=latest.visualTime??latest.time
     this.trim(now)
     const index=this.samples.findIndex(s=>s.frameId===id)
-    const anchor=this.samples[index]
+    // Never substitute an onset image for an expired event, nor infer
+    // adjacent motion across a gap in the rolling archive.
+    const isolated=index<0 && source==='speech' && this.marker?.frameId===id
+    const anchor=isolated?this.marker:this.samples[index]
     if(!anchor?.packet||anchor.at>now||anchor.frameId>latest.frameId)return
     let after=anchor
     for(let i=index-1;i>=0;i--){
@@ -189,7 +198,7 @@ export class VisualMemory {
     const speech=request==='speech'
     const seconds=typeof request==='number'?request:
       typeof request==='string'&&/^\d+(?:\.\d+)?$/.test(request)?Number(request):NaN
-    if(!speech&&(!Number.isFinite(seconds)||seconds<0||seconds*1000>this.maxAge))return
+    if(!speech&&(!Number.isFinite(seconds)||seconds<0||seconds*1000>Math.min(lookbackMs,this.maxAge)))return
     const at=speech?this.onset:base-Math.round(seconds*1000)
     if(!Number.isFinite(base)||!Number.isFinite(now)||base>now||!Number.isFinite(at)||at>now)return
     const hit=speech?this.marker:nearest(this.samples,at,base)

@@ -1,6 +1,8 @@
 import {changedFraction} from '../agent/work-state.mjs'
+import {lookbackMs} from '../agent/history-window.mjs'
+export const transitionFraction=.025
 // All note text is produced from numeric observations. No window titles, OCR,
-// goal guesses or executable input. A reference is valid only in its decision.
+// goal guesses or executable input. Only retained frames may be re-indexed.
 export function eventKey(value){
   return typeof value==='string' && /^event(?:[1-9]\d{0,14})?$/.test(value)
 }
@@ -10,7 +12,7 @@ function part(e){
 }
 function valid(e,t){
   return (e?.stable||e?.single)&&Number.isFinite(t)&&Number.isFinite(e.at)&&
-    e.x>=0&&e.x<240&&e.y>=0&&e.y<160&&t>e.at&&t-e.at<=12000&&t>=e.until
+    e.x>=0&&e.x<240&&e.y>=0&&e.y<160&&t>e.at&&t-e.at<=lookbackMs&&t>=e.until
 }
 export function observation(event,frameTime){
   if(!event?.stable||!valid(event,frameTime))return
@@ -52,11 +54,13 @@ export function references(events,samples,reference,current,{weak=false,limit=3}
   if(!items.length)return
   items.sort((a,b)=>a.at-b.at)
   const ids=items.map(i=>i.id)
+  const entries=items.map(i=>({id:i.id,at:i.at,end:i.first.end,regions:[...i.regions],
+    kind:i.stable?'transient':'single'}))
   if(items.length===1&&items[0].regions.size===1&&items[0].first.stable)
-    return {ids,text:observation(items[0].first,at)}
+    return {ids,events:entries,text:observation(items[0].first,at)}
   const lines=items.map((e,i)=>'第'+(i+1)+'条 event'+e.id+'（约'+((at-e.at)/1000).toFixed(2)+'秒前，'+
     [...e.regions].join('、')+(e.stable?'':'，仅一帧，未确认')+'）')
-  return {ids,text:'过去的局部变化（从早到晚，内容未知）。'+lines.join('，')+
+  return {ids,events:entries,text:'过去的局部变化（从早到晚，内容未知）。'+lines.join('，')+
     '。看现在无需回看。若要辨认已消失的内容，用 look 回看对应全屏，lookback 照抄完整编号。操作看最新全屏。'}
 }
 
@@ -73,8 +77,8 @@ export function transition(samples,reference,current,exclude=[]){
     if(a.frameId<reference.frameId)break
     if(c.frameId>current.frameId||c.at>now||a.at>=b.at||b.at>=c.at||
        c.previousId!==b.frameId||b.previousId!==a.frameId||
-       b.at-a.at>600||c.at-b.at>600||now-a.at>12000||exclude.includes(a.frameId))continue
-    if(!(b.change>.025 && c.change<b.change*.45))continue
+       b.at-a.at>600||c.at-b.at>600||now-a.at>lookbackMs||exclude.includes(a.frameId))continue
+    if(!(b.change>transitionFraction && c.change<b.change*.45))continue
     const strength=b.change-c.change
     if(!best||strength>best.strength)best={id:a.frameId,age:now-a.at,strength,change:b.change}
   }

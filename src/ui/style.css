@@ -10,6 +10,9 @@ button:focus-visible { outline:2px solid #a3baff }
 button:disabled { opacity:.45; cursor:default }
 svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.85; stroke-linecap:round; stroke-linejoin:round }
 #progress,#toggle { width:38px; border-radius:10px; font-size:12px; color:#92e6d1 }
+#bar .close { flex:0 0 40px; height:42px; border-radius:9px }
+.close, .close * { -webkit-app-region:no-drag }
+.close svg { pointer-events:none }
 #mic { width:42px; height:42px; color:#0b2925; background:#71ebc4 }
 #mic:hover,#save:hover { filter:brightness(1.1) }
 #mic svg { width:22px; height:22px }

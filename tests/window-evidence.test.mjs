@@ -58,10 +58,12 @@ test('wait and zoom keep the event and explicit before-after evidence in scope',
   assert.equal(feed.recall(owner,'event560',zoom,frame(860)),undefined)
   assert.equal(feed.recall(owner,'event560',zoom,{...latest,foreground:1}),undefined)
 })
-test('unrelated, unchanged and newly filled positions are distinct',()=>{
+test('contact summary reports measurements without inferring UI events',()=>{
   const prior={id:1,screen:'unchanged',local:'unchanged'}
   assert.equal(contactObservation([prior]),undefined)
   assert.equal(contactObservation([prior,{...prior,id:2}]),undefined)
   assert.match(contactObservation([prior,{...prior,id:2,nearby:[1]}]),/2 次/)
-  assert.match(contactObservation([{...prior,screen:'changed'}]),/补入/)
+  assert.equal(contactObservation([{...prior,screen:'changed'}]),'最近一次点击前后，全屏有变化，落点附近未测到明显变化。')
+  assert.match(contactObservation([prior,{...prior,id:2,nearby:[1],screen:'changed'}]),/2 次.*全屏有变化/)
+  assert.equal(contactObservation([{...prior,local:'unknown',screen:'changed'}]),undefined)
 })

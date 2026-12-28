@@ -1,6 +1,6 @@
 import {Worker} from 'node:worker_threads'
 import {fileURLToPath} from 'node:url'
-import {encodeFrame} from './desktop.mjs'
+import {encodeFrame} from '../vision/frame.mjs'
 
 // Called only for an explicit, point-bearing history inspection. Isolate the
 // CPU work and give all paths (including failure/timeout) the same cleanup.
@@ -97,7 +97,7 @@ export async function historyEvidence(nativeImage,pair,live,point,signal,log,run
   const text='中间是局部对照图，从左到右为旧图所指附近、较新画面同位置'+
     (alternatives.length?'、较新画面相似区域（'+alternatives.join('、')+'）':'')+'。'+context+
     (r.ambiguous?'有多种可能的位置，排列顺序不表示正确性。':'')+
-    '相似区域可能属于其他对象，原目标也可能已消失。结合名称与周围内容自行辨认，位置以最后的最新全屏为准。'
+    '外观相似不证明身份。请自行辨认，定位以最后的当前全屏为准。'
   log('visual_evidence',{...ids,status:'prepared',count:r.options.length,matched:r.motion,
     different:r.different,ambiguous:r.ambiguous,share:r.share,margin:r.margin,support:r.support,
     score:r.detail,ms:Math.round(performance.now()-t)})

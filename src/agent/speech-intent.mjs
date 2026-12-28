@@ -1,4 +1,4 @@
-import {intent} from './task-manager.mjs'
+import {intent} from './command-intent.mjs'
 
 // Tiny nearest-centroid text model trained locally from labelled examples.
 // Character n-grams avoid a tokenizer dependency. Scores are similarity margins,

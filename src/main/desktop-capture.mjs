@@ -1,6 +1,6 @@
 import {Worker} from 'node:worker_threads'
 import {fileURLToPath} from 'node:url'
-import {capturePrimary,desktopFrame} from './desktop.mjs'
+import {capturePrimary,desktopFrame} from '../vision/frame.mjs'
 
 // A single pull at a time. Closing the owning conversation invalidates even
 // a pending fallback. Never map a late result onto a new window or utterance.

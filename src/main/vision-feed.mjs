@@ -146,17 +146,29 @@ export class VisionFeed {
       }catch{ /* An optional observation must never affect the live frame. */ }
     }
   }
+  rememberRead(owner,current,past){
+    const revision=owner.task?.work?.revision
+    this.lastRead=past?{on:current.frameId,id:past.frameId,
+      ...(revision!=null?{revision}:{}),...(past.source==='speech'?{speech:true}:{})}:null
+  }
   recall(owner,request,reference,current){
     if(!owner || owner!==this.owner || reference?.visualGeneration!==this.memory.generation ||
        current?.visualGeneration!==this.memory.generation)return
     let past
     if(request==='reference'||request==='same'){
       if(!this.evidence)return
-      const id=request==='reference'?reference.frameId:
-        this.lastRead?.on===reference.frameId?this.lastRead.id:undefined
-      past=this.memory.recall('event',reference,current,id)
+      const last=this.lastRead
+      const repeat=request==='same'&&last&&last.on===reference.frameId&&
+        last.revision===owner.task?.work?.revision
+      if(request==='reference')past=this.memory.recall('event',reference,current,reference.frameId)
+      else if(repeat){
+        // The speech anchor has its own lifetime and may also have a full
+        // JPEG. A bare event lookup loses both once the ring has moved on.
+        const hit=this.memory.recall(last.speech?'speech':'event',reference,current,last.id)
+        if(hit&&Number.isSafeInteger(last.id)&&hit.frameId===last.id)past=hit
+      }
     }else if(eventKey(request)){
-      const id=this.timeline?.eventFrame(this.memory,reference,current,request)
+      const id=this.timeline?.eventFrame(this.memory,reference,current,request,owner.task?.work.revision)
       past=this.memory.recall('event',reference,current,id)
     }else past=this.memory.recall(request,reference,current)
     // Reuse only a reference that passed the memory's existing scope and
@@ -164,16 +176,18 @@ export class VisionFeed {
     if(past && request==='reference' && reference===owner.frame &&
        past.frameId===reference.frameId && reference.image)
       past={...past,image:reference.image,full:true}
-    this.lastRead=past?{on:current.frameId,id:past.frameId}:null
+    this.rememberRead(owner,current,past)
     return past
   }
   async compareHistory(owner,past,current,point){
     if(!owner||this.owner!==owner||!this.evidence)return
-    const pair=this.memory.evidencePair(past.frameId,current)
+    const revision=owner.task?.work?.revision
+    const pair=this.memory.evidencePair(past.frameId,current,past.source)
     if(!pair)return
     this.inspection?.abort()
     const ctl=this.inspection=new AbortController()
-    const valid=()=>!ctl.signal.aborted&&owner===this.owner&&current.visualGeneration===this.memory.generation
+    const valid=()=>!ctl.signal.aborted&&owner===this.owner&&current.visualGeneration===this.memory.generation&&
+      revision===owner.task?.work?.revision
     let detail
     try{
       detail=await this.evidence(pair,current,point,ctl.signal,(event,data)=>{
@@ -183,8 +197,8 @@ export class VisionFeed {
     finally{if(this.inspection===ctl)this.inspection=null}
     if(!valid())return {expired:true}
     const latest=this.latest
-    if(!latest||!this.memory.evidencePair(past.frameId,latest))return {expired:true}
-    this.lastRead={on:latest.frameId,id:past.frameId}
+    if(!latest||!this.memory.evidencePair(past.frameId,latest,past.source))return {expired:true}
+    this.rememberRead(owner,latest,past)
     return {detail,latest,ageMs:latest.visualTime-pair.anchor.at,
       deltaMs:latest.visualTime-current.visualTime}
   }

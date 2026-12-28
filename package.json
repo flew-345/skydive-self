@@ -4,12 +4,12 @@
   "private": true,
   "type": "module",
   "main": "src/main/index.mjs",
-  "description": "skydive-self deepseek版 · Windows 语音桌面助手（DS6-R2）",
+  "description": "skydive-self deepseek版 · Windows 语音桌面助手（DS6-R5.1）",
   "scripts": {
     "start": "electron .",
     "test": "node --test tests/*.test.mjs",
-    "test:replay": "node --test tests/deepseek-desktop.test.mjs tests/desktop-coordinates.test.mjs tests/feedback.test.mjs tests/window-evidence.test.mjs tests/marks.test.mjs tests/pixels.test.mjs",
-    "check": "tsc --noEmit",
+    "test:replay": "node --test tests/deepseek-desktop.test.mjs tests/desktop-coordinates.test.mjs tests/feedback.test.mjs tests/window-evidence.test.mjs tests/marks.test.mjs tests/pixels.test.mjs tests/turn-flow.test.mjs tests/turn-boundaries.test.mjs",
+    "check": "tsc --noEmit && node tools/check-boundaries.mjs",
     "check:syntax": "node tools/check-syntax.mjs",
     "build": "npm run check:syntax && npm run check && npm test",
     "dist:win": "electron-builder --config electron-builder.config.cjs --win nsis portable --x64"

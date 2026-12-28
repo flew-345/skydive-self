@@ -6,21 +6,18 @@ import fs from 'node:fs'
 import { createWindowsInputDriver } from '../native/windows-input.mjs'
 import { windowsApps } from '../native/windows-apps.mjs'
 import { browsers, createLauncher } from './launcher.mjs'
-import {locateText} from '../native/text-location.mjs'
 import { UiaBridge } from '../native/uia.mjs'
 import {AgentRuntime} from './agent-runtime.mjs'
-import { eventLog } from '../agent/task-manager.mjs'
-import {VoiceInterruption as Interruption} from '../provider-broker/voice-interruption.mjs'
-import {compareOnset} from './appearance.mjs'
-import {visualContext,alignVisual} from './visual-context.mjs'
+import { dialogueLog } from '../agent/dialogue-log.mjs'
+import { eventLog } from '../agent/event-log.mjs'
+import { SpeechInput } from './speech-input.mjs'
 import {VisionFeed} from './vision-feed.mjs'
 import {historyEvidence} from './history-evidence.mjs'
 import {VisualTimeline} from './visual-timeline.mjs'
-import { QwenTurn } from '../provider-broker/qwen.mjs'
-import { localEffect } from '../native/control-vision.mjs'
-import {prepareClick,prepareRail} from './prepare-click.mjs'
-import { perform } from './desktop.mjs'
+import { DesktopTurn } from '../turn/desktop-turn.mjs'
+import { desktopHooks } from './desktop-hooks.mjs'
 import { desktopCapture } from './desktop-capture.mjs'
+import { bindPanelExit, installExit } from './app-exit.mjs'
 
 let panel, overlay, driver, launchApp, grounder, keyPath, controller, hideTimer
 const agent=new AgentRuntime({
@@ -36,9 +33,8 @@ const agent=new AgentRuntime({
   }
 })
 const manager=agent.manager
-import {dialogueLog} from '../agent/dialogue-log.mjs'
 let journal
-let log=()=>{}, turnId=0
+let log=(_event,_data=undefined)=>{}, turnId=0
 function updateTaskPanel() {
   send(panel,'task-state',{running:!!agent.connection && agent.connection.phase!=='ready' && agent.connection.phase!=='closed',saved:!!manager.current})
 }
@@ -56,6 +52,7 @@ const feed=new VisionFeed(capture,{memory:{packed:accelerated},timeline,
 let hasKey = false
 let expanded = false
 let quitting = false
+let exitShortcut=false
 const alive = win => win && !win.isDestroyed() && !win.webContents.isDestroyed()
 const trusted = event => alive(panel) && event.sender === panel.webContents
 function send(win, channel, data) {
@@ -98,14 +95,17 @@ function layout(open, reset = false) {
   panel.setBounds({ x, y, width, height })
   if (open) { panel.show(); panel.focus() }
   else panel.showInactive()
-  send(panel, 'panel', { open, saved: hasKey, recording:journal.enabled, ...panelSettings() })
+  send(panel, 'panel', { open, saved: hasKey, recording:journal.enabled, exitShortcut, ...panelSettings() })
 }
 
 function display(data, ms = 0) {
   if (!alive(overlay) || quitting) return
   clearTimeout(hideTimer)
   if (!data) { overlay.hide(); return }
-  if (!overlay.isVisible()) overlay.showInactive()
+  if (!overlay.isVisible()) {
+    overlay.showInactive()
+    if(alive(panel)&&panel.isVisible())panel.moveTop()
+  }
   send(overlay, 'display', data)
   if (ms) hideTimer = setTimeout(() => display(null), ms)
 }
@@ -115,16 +115,19 @@ function stopFrameStream(){
 
 // The microphone belongs to the conversation, not to a single utterance.
 let activeKey = ''
-let audioCheck=null,probeSequence=0
+const speech = new SpeechInput((event,data)=>log(event,data))
+function detachTurn(reason) {
+  const old=agent.detach()
+  if(!old)return
+  log('detach',{phase:old.phase,reason,step:old.steps})
+  old.end(undefined,false,reason)
+}
 function endConnection(reason='interrupt') {
-  audioCheck?.close()
-  audioCheck=null
-  if(agent.connection) log('detach',{phase:agent.connection.phase,reason,step:agent.connection.steps})
+  speech.close()
   stopFrameStream()
   controller?.abort()
   controller = null
-  const old=agent.detach()
-  old?.end(undefined,false,reason)
+  detachTurn(reason)
 }
 function showResult(message) {
   display(message ? { text: message, final: true } : null, Math.min(20000, 4500 + (message?.length ?? 0) * 160))
@@ -143,25 +146,8 @@ function cancel(message = '已停止',reason='manual') {
 
 function beginUtterance(at) {
   if (!activeKey || quitting) return
-  const now=Date.now()
-  const speechAt=Number.isFinite(at)&&at<=now&&now-at<2000?at:now
-  // A lost renderer finish must not orphan a partial probe or forward a
-  // truncated sentence. This is separate from normal speech segmentation.
-  if(audioCheck){
-    log('speech_discard',{reason:'missing_end'})
-    audioCheck.close()
-    audioCheck=null
-  }
-  if (agent.connection?.working) {
-    const owner=agent.connection
-    const probeId=++probeSequence
-    const check=new Interruption({endpoint:owner.endpoint,key:activeKey,
-      context:owner.speechContext?.()||owner.goal,
-      log:(event,data)=>owner.log(event,{...data,probeId})})
-    audioCheck=check
-    owner.checkSpeech(check,{at:speechAt,generation:feed.memory.generation,probeId})
-    return
-  }
+  const markers=speech.begin(agent.connection,activeKey,at,feed.memory.generation)
+  if(!markers)return
   display(null)
   send(overlay, 'display', { reset: true })
   // An interrupted operation must never execute late actions in a new turn.
@@ -174,47 +160,30 @@ function beginUtterance(at) {
     controller = new AbortController()
     agent.connection.resume()
     log('new_speech',{turn:turnId})
-    feed.startSpeech(agent.connection,{speechAt})
+    feed.startSpeech(agent.connection,markers)
     updateTaskPanel()
     return
   }
-  openExecution(null,undefined,undefined,{speechAt})
+  openExecution(null,undefined,undefined,markers)
 }
 
 function openExecution(saved=null,voice,original,markers){
   controller=new AbortController()
   const id=++turnId
   const modelConfig = qwenConfig()
-  let clickId=0,stage='',started=0
-  const vision=(event,data)=>connection.log(event,{...data,clickId,stage,elapsed:Math.round(performance.now()-started)})
-  const connection = new QwenTurn(activeKey, {
+  const signal=()=>connection===agent.connection && controller ? controller.signal : AbortSignal.abort()
+  const connection = new DesktopTurn(activeKey, {
+    ...desktopHooks({
+      owner:()=>connection, feed, timeline, nativeImage, screen, grounder:()=>grounder,
+      autoContext:!process.argv.includes('--no-auto-context'),
+      runtime:()=>({driver,screen,panel,overlay,signal:signal()}),
+      log:(event,data)=>log(event,{...data,turn:id}),
+      pointer:point=>display({point}),
+      recordClick:data=>fs.writeFileSync(path.join(app.getPath('userData'),'last-click.json'),JSON.stringify(data))
+    }),
     revise:agent.continue,
-    editFrame:marker=>connection===feed.owner && marker?.generation===feed.memory.generation?
-      feed.memory.editAt(marker.at):undefined,
-    recall:(request,reference,current)=>feed.recall(connection,request,reference,current),
-    advanceLook:(reference,current)=>{
-      if(feed.owner===connection)feed.timeline?.advanceLook(feed.memory,reference,current)
-    },
-    compareHistory:feed.evidence?(past,current,point)=>feed.compareHistory(connection,past,current,point):undefined,
-    compareOnset:(image,frame)=>compareOnset(nativeImage,image,frame),
-    alignVisual:(image,latest)=>alignVisual(nativeImage,image,latest),
-    visualContext:feed.evidence && !process.argv.includes('--no-auto-context')?
-      data=>visualContext(nativeImage,feed,connection,data):undefined,
-    visualNote:timeline?.notify?(reference,current)=>{
-      if(connection===feed.owner)return timeline.take(feed.memory,reference,current)
-    }:undefined,
     voiceContext:{key:activeKey},
     windowState:handle=>driver?.windowState?.(handle),
-    log:(event,data)=>{
-      if(event==='media_commit'&&feed.owner===connection)
-        data={...data,...feed.memory.stats(),...feed.stats()}
-      const related=stage && (data.action==='click'||['feedback_frame','cv_local','visual_advice','authority_block','visual_refresh','correction','ocr','speech_block','action_failed','end'].includes(event))
-      if(related && !data.clickId)data={...data,clickId,stage,elapsed:Math.round(performance.now()-started)}
-      log(event,{...data,turn:id})
-      if(event==='dispatch' && data.action==='click')stage='observe'
-      if(['observed','authority_block','visual_refresh','result','end'].includes(event))stage=''
-      if(event==='correction' && stage)stage='recovery'
-    },
     dialogue:row=>{
       if(journal.append({...row,turn:id})===false)log('dialogue_error',{turn:id})
     },
@@ -226,10 +195,6 @@ function openExecution(saved=null,voice,original,markers){
         return win.handle===frame.foreground && browsers.test(win.exe)
       }catch{return false}
     },
-    capture: async (before,action,budget)=>{
-      if(connection!==feed.owner)throw Error('No frame')
-      return before ? feed.feedback(before,action,budget) : feed.read()
-    },
     report: result => {
       // Keep only local counters and fixed categories. No contents or credentials.
       try {
@@ -237,60 +202,7 @@ function openExecution(saved=null,voice,original,markers){
         fs.writeFileSync(file,JSON.stringify({...result,time:new Date().toISOString()}))
       } catch {}
     },
-    launch: (name, frame, interrupted) => launchApp(name,
-      connection===agent.connection && controller ? controller.signal : AbortSignal.abort(),frame,interrupted),
-    locateText:async(...args)=>{
-      const start=performance.now()
-      try{return await locateText(...args,vision)}
-      catch{vision('vision_error',{reason:'ocr'});return null}
-      finally{vision('ocr_time',{ms:Math.round(performance.now()-start)})}
-    },
-    localEffect:async(...args)=>{
-      const start=performance.now()
-      try{return await localEffect(...args,vision)}
-      finally{vision('cv_local_time',{ms:Math.round(performance.now()-start)})}
-    },
-    ground: async (action, frame, retry=false) => {
-      clickId++
-      started=performance.now()
-      stage='initial'
-      const {x,y,width,height}=frame.bounds
-      vision('vision_start',{frameId:frame.frameId,visualAgeMs:Date.now()-frame.visualTime,
-        modelX:action.x,modelY:action.y,scale:frame.scaleFactor,originX:x,originY:y,width,height,
-        sourceX:Number.isFinite(action.x)?x+Math.round((width-1)*action.x/1000):undefined,
-        sourceY:Number.isFinite(action.y)?y+Math.round((height-1)*action.y/1000):undefined})
-      const latest=feed.latest
-      const current=latest && latest.foreground===frame.foreground && latest.id===frame.id && latest.time>=frame.time?latest:frame
-      const visualAgeMs=Date.now()-current.visualTime
-      try{if(connection===feed.owner)timeline?.compare(feed.memory,frame,current,action,clickId)}catch{}
-      const picked=await prepareClick(action,current,grounder,screen,vision,retry)
-      vision('initial_result',{kind:picked.via,frameId:current.frameId,frameAge:Date.now()-current.time,
-        visualAgeMs,sourceMs:current.sourceMs,intervalMs:current.intervalMs,
-        pointX:picked.action?.x,pointY:picked.action?.y,
-        reason:picked.ambiguous?'ambiguous':!picked.action?'unavailable':picked.action.x===action.x&&picked.action.y===action.y?'same':'adjusted'})
-      stage='prepare'
-      return picked
-    },
-    act: (action, frame, via, proposal, onCommit) => perform(action, frame, {
-      onCommit,
-      diagnostic:info=>connection.log('input_result',{...info,action:action.name,
-        ...(action.name==='key'?{kind:action.key.toLowerCase().replaceAll('+','_')}:{})}),
-      via, proposal, interrupted:()=>connection.job.authority.interrupted(connection),
-      prepareRail:via==='track-visual' && action.button!=='right' && action.count!==2
-        ? point=>prepareRail(point,frame,()=>feed.read(feed.sequence),vision):undefined,
-      trace: data => {
-        vision(data.status==='sent'?'dispatch':'click_aborted',{action:'click',reason:data.status,kind:via,
-          frameId:frame.frameId,latestId:feed.latest?.frameId,frameAge:Date.now()-frame.time,
-          modelX:data.model[0],modelY:data.model[1],plannedX:data.planned.x,plannedY:data.planned.y,
-          finalX:data.final.x,finalY:data.final.y,actualX:data.actual?.x,actualY:data.actual?.y,scale:data.scale,
-          moved:data.final.x!==data.planned.x||data.final.y!==data.planned.y})
-        if(connection===feed.owner&&data.status==='sent')try{
-          timeline?.afterClick(feed.memory,frame,feed.latest,data,clickId)
-        }catch{ /* Optional post-dispatch telemetry. */ }
-        try {fs.writeFileSync(path.join(app.getPath('userData'),'last-click.json'), JSON.stringify(data))} catch {}
-      },
-      driver, screen, panel, overlay, signal: connection===agent.connection && controller ? controller.signal : AbortSignal.abort(),
-      pointer: point => display({ point }) }),
+    launch: (name, frame, interrupted) => launchApp(name,signal(),frame,interrupted),
     transcript: heard => display({heard}),
     caption: text => display({ text }),
     committed: () => {
@@ -328,7 +240,7 @@ function openExecution(saved=null,voice,original,markers){
 }
 
 function registerActions() {
-  ipcMain.on('close', event => { if (trusted(event)) app.quit() })
+  exitShortcut=bindPanelExit({panel,ipcMain,globalShortcut,trusted,request:requestExit,log})
   ipcMain.on('settings', (event, open) => {
     if (trusted(event) && !activeKey) layout(Boolean(open) || !hasKey)
   })
@@ -418,14 +330,12 @@ function registerActions() {
   })
   ipcMain.on('pcm', (event, data) => {
     if (trusted(event) && agent.connection && data instanceof Uint8Array && data.byteLength === 3200) {
-      try { (audioCheck ?? agent.connection).audio(Buffer.from(data)) } catch { cancel() }
+      try { speech.audio(agent.connection,data) } catch { cancel() }
     }
   })
   ipcMain.on('finish', event => {
     if (!trusted(event) || !activeKey) return
-    if(audioCheck){audioCheck.finish();audioCheck=null;return}
-    if (agent.connection) { log('speech_end',{phase:agent.connection.phase}); agent.connection.finish() }
-    else send(panel, 'listening')
+    if (!speech.finish(agent.connection)) send(panel, 'listening')
   })
   ipcMain.on('stop', (event, reason) => {
     if (!trusted(event)) return
@@ -448,7 +358,11 @@ function makeWindow(isPanel) {
   win.setAlwaysOnTop(true, 'screen-saver')
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
-  win.webContents.on('render-process-gone', () => { if (!quitting) app.quit() })
+  win.webContents.on('render-process-gone', () => requestExit('renderer_gone'))
+  if(isPanel){
+    win.on('unresponsive',()=>log('panel_unresponsive'))
+    win.on('responsive',()=>log('panel_responsive'))
+  }
   return win
 }
 
@@ -456,7 +370,7 @@ async function launch() {
   const run=Date.now()
   journal=dialogueLog(app.getPath('userData'),run)
   log=eventLog(app.getPath('userData'),run)
-  log('startup',{reason:'semantic_tasks',strategy:'deepseek_desktop',version:60762,auto:!!feed.evidence&&!process.argv.includes('--no-auto-context')})
+  log('startup',{reason:'semantic_tasks',strategy:'deepseek_desktop',version:607651,auto:!!feed.evidence&&!process.argv.includes('--no-auto-context')})
   keyPath = path.join(app.getPath('userData'), 'qwen.key')
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback, details) => {
     callback(Boolean(activeKey && alive(panel) && wc === panel.webContents && permission === 'media'
@@ -464,7 +378,7 @@ async function launch() {
   })
   panel = makeWindow(true)
   overlay = makeWindow(false)
-  panel.on('closed', () => { if (!quitting) app.quit() })
+  panel.on('closed', () => requestExit('panel_closed'))
   overlay.setBounds(screen.getPrimaryDisplay().bounds)
   overlay.setIgnoreMouseEvents(true)
   registerActions()
@@ -483,6 +397,24 @@ async function launch() {
   for (const event of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(event, reset)
 }
 
+const requestExit=installExit({app,log:(...args)=>log(...args),cleanup:{
+  stop:()=>{
+    quitting=true
+    activeKey=''
+    clearTimeout(hideTimer)
+    // Stop any in-flight input (including releasing a held button) before
+    // closing audio or waiting for windows. No model response is required.
+    controller?.abort()
+    controller=null
+  },
+  speech:()=>speech.close(),
+  capture:stopFrameStream,
+  turn:()=>detachTurn('quit'),
+  task:()=>manager.clear(),
+  uia:()=>grounder?.close(),
+  shortcuts:()=>globalShortcut.unregisterAll()
+}})
+
 if (!app.requestSingleInstanceLock()) app.quit()
 else {
   app.on('second-instance', () => {
@@ -491,18 +423,8 @@ else {
       layout(expanded, true)
     }
   })
-  app.on('before-quit', () => {
-    quitting = true
-    clearTimeout(hideTimer)
-    activeKey = ''
-    endConnection('quit')
-    manager.clear()
-    log('quit')
-    grounder?.close()
-    globalShortcut.unregisterAll()
-  })
   app.whenReady().then(launch).catch(error => {
     console.error('Skydive startup failed', error)
-    app.quit()
+    requestExit('launch_error')
   })
 }

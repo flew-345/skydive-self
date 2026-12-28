@@ -1,4 +1,4 @@
-import {TaskManager} from '../agent/task-manager.mjs'
+import {TaskManager} from '../agent/task-state.mjs'
 
 // Desktop ownership survives mic turns, provider rotations and task revisions.
 // All handoffs come through the same path, including manual resume.

@@ -78,8 +78,7 @@ export class TurnContext {
       unknown:'原窗口是否还在未知。'
     }[change.status]
     return {requestId:change.requestId,previous:change.status,
-      observation:'该次输入后前台换成了另一个窗口。'+meaning+
-      '即使位置和图标相同，新窗口也不是原操作对象。若要求只针对原窗口，核实原结果，不要把同一动作再做给新窗口。'}
+      observation:'该次输入前后的前台窗口不同。'+meaning}
   }
   receipt({requestId,issuedAt,before},action,window,local,revision,after,readState){
     // Keep handles local and ephemeral. Report only the observed switch,
@@ -121,12 +120,13 @@ export class TurnContext {
     work.notes=this.notes(work)
     if(mode==='identify'||mode==='review'){
       state.work={revision:work.revision,changes:work.changes,observation:work.observation,
+        ...(work.boundary?{boundary:work.boundary}:{}),
         observed:work.observed.slice(-2)}
       state.recent=state.recent.slice(-3).map(({name,effect,local})=>({name,effect,local}))
     }
     const at=this.#entries.at(-1)?.segments[0]?.at
     if(this.#attempts.length)state.receipts=this.#attempts.slice(mode==='resume'?-4:-2)
-      .map(({issuedAt,point,...r})=>({...r,...(mode==='resume'&&point?{point}:{}),
+      .map(({issuedAt,point,...r})=>({...r,...(point?{point}:{}),
         ...(Number.isFinite(at)&&Number.isFinite(issuedAt)?{msFromSpeech:issuedAt-at}:{})}))
     if(suggestions.length)state.voiceHints=suggestions
     const missing=this.#entries.filter(e=>['missing','unknown','gap'].includes(e.state))
@@ -137,7 +137,5 @@ export class TurnContext {
   }
 }
 
-export const voiceGuide='听本次原声。新增、修改、撤销或回答时随操作写 answer，尽量保留原话、顺序与指代。已有 goal 勿重复。任务内声音按原约定判断，不写入修改。只有用户明确要求助手停下才暂停助手。'
-export const memoryGuide='goal 与 changes 是对原要求和后续修改的理解，较晚的修改只覆盖相应部分。voiceHints 是按原时序补回的未核实片段，只辅助回忆，不能授权、改口或叫停。speechGaps 表示摘要缺失。动作仅表示尝试，画面变化不等于成功。'
-export const inspectGuide='重新辨认。以说话时可见的特征确认对象，若对象换位只在最新全屏寻找。指代性描述中的物体名称可能是之前的猜测，核对原图，不沿用旧位置。'
-export const reviewGuide='独立观察当前全屏。先辨认实际对象、来源及当前状态，再和有效要求对照。画面没显示的内容不能从任务名补齐。证据不够时可 look、等变化或继续寻找；确实缺信息可 ask。只在确认结果后 done，写出实际可见的新依据。'
+export const inspectGuide='结合说话时的线索和当前画面，独立辨认用户所指的对象。'
+export const reviewGuide='本轮复核先前操作。原话用于核对结果，没有要求再做一遍。请从当时的画面和用户原话辨认原对象，对照现在的画面，确认实际变化、仍未满足的要求和意外影响。'

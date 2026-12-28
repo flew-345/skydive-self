@@ -190,6 +190,11 @@ test('review rotation keeps actual speech even when an actor has copied a stale 
  const review=payload(a,2)
  assert.deepEqual(review.spokenInOrder,[goal])
  assert.equal(review.task.goal,goal)
+ assert.equal(review.mode,'review')
+ assert.equal(review.task.work.expected,undefined)
+ assert.equal(review.task.recentClicks,undefined)
+ assert.ok(!JSON.stringify(review).includes(done.evidence))
+ assert.ok(review.task.work.observed.some(r=>r.action==='click'))
  assert.ok(!JSON.stringify(review).includes('打开旧软件'))
  assert.deepEqual(review.recent,[])
  assert.equal(a.actions.length,1)
@@ -289,7 +294,8 @@ test('same-window event survives two zooms, not new action, missing pixels, expi
  assert.equal(feed.recall(owner,'event535',sample(568),sample(578)),undefined)
  assert.equal(feed.recall(owner,'event536',sample(569),sample(578)),undefined)
  assert.equal(feed.recall(owner,'event536',sample(568),{...sample(578),foreground:77}),undefined)
- assert.equal(feed.recall(owner,'event536',sample(568),sample(800)),undefined)
+ assert.equal(feed.recall(owner,'event536',sample(568),sample(800)).frameId,536)
+ assert.equal(feed.recall(owner,'event536',sample(568),sample(957)),undefined)
 })
 test('pair only for eligible same-window click, earlier event retained',()=>{
  const owner={},current=sample(548),feed={owner,latest:current,record:true,memory:{generation:3,maxAge:12000,samples:[{frameId:526,at:26300,packet:Buffer.from('past')}]},timeline:{bookmark:{reference:548,ids:[536]}}}
@@ -306,7 +312,7 @@ for(const expiry of [false,true])test('history miss following a click, pair expi
  const a=make(t,n=>n===1?click:n===2?{lookback:'event536'}:done)
  const h=a.turn.hooks
  let id=1
- h.capture=async()=>({...sample(id++,expiry&&id>3?15000:100*id),image:'fresh'+id})
+ h.capture=async()=>({...sample(id++,expiry&&id>3?16000:100*id),image:'fresh'+id})
  h.recall=()=>undefined
  h.visualContext=()=>({kind:'pair',previousId:1,image:'contrast',instruction:'before and after',count:2})
  await a.begin()

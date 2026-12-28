@@ -4,6 +4,7 @@ import {VisualTimeline} from '../src/main/visual-timeline.mjs'
 import {VisionFeed} from '../src/main/vision-feed.mjs'
 import {VisionCadence} from '../src/main/vision-cadence.mjs'
 import {Sequence} from '../src/native/temporal.cjs'
+import {selectContext} from '../src/main/visual-context.mjs'
 import {box,list,spatial} from './visual-fixtures.cjs'
 function simulate(groups,opts={},start=1,stop=16){
   const tl=new VisualTimeline(opts),owner={}
@@ -86,6 +87,45 @@ test('metadata is bounded, carries no pixels and reset drops all references',()=
   t.reset()
   assert.equal(t.pendingEvents.length,0)
   assert.equal(t.bookmark,null)
+})
+test('only re-offered exact frames remain addressable in the same task revision',()=>{
+  const {tl,m,frames,read,owner}=simulate([[10,2,4],[182,10,12]],{},1,1)
+  owner.task={work:{revision:1}}
+  tl.take(m,frames[0],frames[7],1)
+  assert.deepEqual(tl.available(m,frames[7],1).map(x=>x.lookback),['event3'])
+  assert.equal(read('event3',frames[15]),undefined)
+  tl.take(m,frames[7],frames[15],1)
+  const events=tl.available(m,frames[15],1)
+  assert.deepEqual(events.map(x=>x.lookback),['event3','event11'])
+  assert.ok(events[0].ageMs>events[1].ageMs)
+  const currentRead=key=>read(key,frames[15])
+  assert.equal(currentRead('event3').frameId,3)
+  assert.equal(currentRead('event').frameId,11)
+  assert.equal(currentRead('event4'),undefined)
+  m.samples=m.samples.filter(s=>s.frameId!==3)
+  assert.equal(currentRead('event3'),undefined)
+  assert.deepEqual(tl.available(m,frames[15],1).map(x=>x.lookback),['event11'])
+  owner.task.work.revision++
+  assert.equal(tl.available(m,frames[15],2),undefined)
+  assert.equal(currentRead('event11'),undefined)
+  assert.equal(currentRead('event'),undefined)
+  tl.reset()
+  assert.deepEqual(tl.index,[])
+})
+test('a measured intermediate view may supplement history but cannot replace a live screen or missing sample',()=>{
+  const {tl,m,frames,feed,owner}=simulate([[10,2,4]],{},1,16)
+  feed.record=true
+  feed.history.push({frame:frames[15]})
+  const data={reference:frames[0],before:frames[1],current:frames[15],action:{name:'wait'}}
+  const ids=()=>selectContext(feed,owner,data)?.frames?.map(f=>f.frameId)
+  assert.equal(tl.bookmark.ends.length,1)
+  const end=tl.bookmark.ends[0]
+  assert.deepEqual(ids(),[3,end])
+  assert.equal(selectContext(feed,owner,{...data,action:{name:'wait',target:'password'}}),undefined)
+  m.samples=m.samples.filter(s=>s.frameId!==end)
+  assert.deepEqual(ids(),[3])
+  m.samples=m.samples.filter(s=>s.frameId!==3)
+  assert.equal(ids(),undefined)
 })
 test('adaptive local cadence decays after motion and backs off on backlog or slow capture',()=>{
   const c=new VisionCadence()

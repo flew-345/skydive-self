@@ -53,14 +53,17 @@ export class ClickMemory {
 export function contactObservation(rows){
   const last=rows?.at(-1)
   if(!last)return
-  const near=rows.filter(r=>r===last||last.nearby?.includes(r.id))
-  if(last.screen==='changed' && last.local==='unchanged'){
-    return '最近一击后，整体画面有变化，落点小区域未见明显变化。原位置可能补入了下一项或默认页，也可能仅切换了选中项。核对原对象，别把新出现的对象当成原对象继续操作。'
+  const related=rows.filter(r=>r===last||last.nearby?.includes(r.id))
+  const facts=[]
+  if(related.length>1)facts.push('近期记录中有 '+related.length+' 次点击在最近落点附近。')
+  let steady=0
+  for(let i=related.length-1;i>=0;i--){
+    const row=related[i]
+    if(row.screen!=='unchanged'||row.local!=='unchanged')break
+    steady++
   }
-  let misses=0
-  for(let i=near.length-1;i>=0;i--){
-    if(near[i].screen!=='unchanged'||near[i].local!=='unchanged')break
-    misses++
-  }
-  if(misses>1)return '最近在这个小范围内有 '+misses+' 次点击均未观察到明显变化。核对实际落点和对象，寻找新依据再决定下一步。'
+  if(steady>1)facts.push('其中最近 '+steady+' 次全屏和局部采样均未测到明显变化。')
+  if(last.screen==='changed'&&last.local==='unchanged')
+    facts.push('最近一次点击前后，全屏有变化，落点附近未测到明显变化。')
+  return facts.join('')||undefined
 }
