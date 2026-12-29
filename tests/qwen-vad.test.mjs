@@ -35,7 +35,7 @@ function setup(t) {
     prepare: text => state.prepared.push(text),
     transcript: text => state.transcript.push(text),
   }
-  const turn = new QwenTurn('fake', hooks, AutoSocket)
+  const turn = new QwenTurn('fake', hooks, AutoSocket, { localEndpoint: true, request:async()=>assert.fail('Unexpected desktop request') })
   t.after(() => turn.end())
   const event = (type, data = {}) => turn.receive(JSON.stringify({ type, ...data }))
   async function ready() {
@@ -46,132 +46,23 @@ function setup(t) {
   return { turn, event, ready, state }
 }
 
-test('semantic VAD starts the turn, queues images until audio, and auto-replies without response.create', async t => {
-  const { turn, event, ready, state } = setup(t)
-  await ready()
-  const update = turn.socket.sent[0]
-  assert.equal(update.type, 'session.update')
-  assert.equal(update.session.turn_detection.type, 'semantic_vad')
-  turn.image(frame)
-  assert.ok(!turn.socket.sent.some(e => e.type === 'input_image_buffer.append'))
-  turn.audio(Buffer.alloc(3200, 1))
-  assert.deepEqual(turn.socket.sent.slice(-2).map(e => e.type), ['input_audio_buffer.append', 'input_image_buffer.append'])
-  await event('input_audio_buffer.committed')
-  assert.equal(turn.phase, 'reply')
-  assert.equal(state.committed, 1)
-  assert.equal(turn.socket.sent.filter(e => e.type === 'response.create').length, 0)
-  await event('response.done', { response: { status: 'completed', output: [{ type: 'message', content: [{ text: '好的' }] }] } })
-  assert.equal(turn.phase, 'ready')
-  assert.deepEqual(state.completed, ['好的'])
-})
 
-test('a VAD tool call switches to manual for a fresh-screenshot follow-up, then returns to semantic VAD', async t => {
-  const { turn, event, ready, state } = setup(t)
+test('local speech boundaries send only audio and a single commit to Qwen', async t => {
+  const { turn, ready, state } = setup(t)
   await ready()
+  const {sent}=turn.socket
+  const {session}=sent[0]
+  assert.equal(session.turn_detection,null)
+  assert.equal(session.input_audio_transcription.model, 'qwen3-asr-flash-realtime')
+  assert.equal(session.tools,undefined)
   turn.image(frame)
   turn.audio(Buffer.alloc(3200, 1))
-  await event('input_audio_buffer.committed')
-  const tool = { type: 'function_call', name: 'desktop_action', call_id: 'c1', arguments: '{"action":"click","x":300,"y":550}' }
-  await event('response.done', { response: { status: 'completed', output: [tool] } })
-  assert.equal(turn.vadEnabled, false)
-  assert.equal(state.actions.length, 1)
-  assert.equal(state.actions[0].name, 'click')
-  assert.equal(state.captures, 1)
-  assert.ok(turn.socket.sent.some(e => e.type === 'input_audio_buffer.clear'))
-  const manualUpdate = turn.socket.sent.filter(e => e.type === 'session.update').at(-1)
-  assert.equal(manualUpdate.session.turn_detection, null)
-  assert.deepEqual(turn.socket.sent.slice(-3).map(e => e.type), ['input_audio_buffer.append', 'input_image_buffer.append', 'input_audio_buffer.commit'])
-  await event('input_audio_buffer.committed')
-  assert.equal(turn.socket.sent.at(-1).type, 'response.create')
-  await event('response.done', { response: { status: 'completed', output: [{ type: 'message', content: [{ text: '已点击' }] }] } })
-  assert.equal(turn.vadEnabled, true)
-  const vadUpdate = turn.socket.sent.filter(e => e.type === 'session.update').at(-1)
-  assert.equal(vadUpdate.session.turn_detection.type, 'semantic_vad')
-  assert.equal(state.completed.at(-1), '已点击')
-  assert.equal(turn.phase, 'ready')
-  assert.equal(turn.socket.sent.filter(e => e.type === 'response.create').length, 1)
-})
-
-test('partial and final transcription only warm preparation hooks and are never sent to the model as text', async t => {
-  const { turn, event, ready, state } = setup(t)
-  await ready()
-  await event('conversation.item.input_audio_transcription.delta', { text: '请点', stash: '击' })
-  await event('conversation.item.input_audio_transcription.completed', { transcript: '请点击保存。' })
-  assert.deepEqual(state.prepared, ['请点击', '请点击保存。'])
-  assert.ok(!JSON.stringify(turn.socket.sent).includes('请点击保存'))
-})
-
-test('speech frame dedup retains frame freshness, new foreground and new turns',async t=>{
-  const {turn,event,ready}=setup(t)
-  await ready()
-  const images=()=>turn.socket.sent.filter(e=>e.type==='input_image_buffer.append').length
-  turn.image(frame)
-  turn.audio(Buffer.alloc(3200))
-  turn.image({...frame,time:frame.time+123})
-  assert.equal(images(),1)
-  assert.equal(turn.frame.time,frame.time+123)
-  turn.image({...frame,foreground:456})
-  assert.equal(images(),2)
   turn.image(nextFrame)
-  assert.equal(images(),3)
-  await event('input_audio_buffer.committed')
-  await event('response.done',{response:{output:[{type:'message',content:[{text:'你好'}]}]}})
-  turn.resume()
-  turn.audio(Buffer.alloc(3200))
-  turn.image(nextFrame)
-  assert.equal(images(),4)
-})
-
-test('full realtime queue rotates at a tool boundary, ignores retired socket, and resumes with a fresh screen',async t=>{
-  const {turn,event,ready,state}=setup(t)
-  await ready()
-  let seq=0
-  turn.hooks.capture=async()=>({...nextFrame,image:'image'+ ++seq})
-  const old=turn.socket
-  turn.image(frame)
-  turn.audio(Buffer.alloc(3200))
-  await event('conversation.item.input_audio_transcription.completed',{transcript:'填写表单并预览'})
-  const act=async i=>{
-    await event('input_audio_buffer.committed')
-    await event('response.done',{response:{output:[{
-      type:'function_call',name:'desktop_action',call_id:String(i),
-      arguments:JSON.stringify({action:'type',text:'privateText'+i})
-    }]}})
-  }
-  for(let i=0;i<8;i++)await act(i)
-  assert.notEqual(old,turn.socket)
-  assert.equal(turn.phase,'connecting')
-  old.emit('error',Error('retired'))
-  old.emit('message',JSON.stringify({type:'error'}))
-  await event('session.created')
-  for(let i=0;i<10 && turn.phase!=='committing';i++)await tick()
-  const sent=turn.socket.sent
-  assert.equal(sent[0].session.turn_detection,null)
-  assert.ok(JSON.stringify(sent).includes('填写表单并预览'))
-  assert.ok(!JSON.stringify(sent).includes('privateText'))
-  assert.equal(sent.at(-2).image,'image9')
-  assert.equal(turn.phase,'committing')
-  assert.equal(state.actions.length,8)
-  await act(8)
-  assert.equal(state.actions.length,9)
-  await event('input_audio_buffer.committed')
-  await event('response.done',{response:{output:[{type:'message',content:[{text:'已处理'}]}]}})
-  assert.equal(turn.phase,'ready')
-  assert.equal(turn.vadEnabled,true)
-  assert.equal(state.stopped.length,0)
-})
-
-test('missing final transcript cannot initiate a new task when the session is full',async t=>{
-  const {turn,event,ready,state}=setup(t)
-  await ready()
-  turn.image(frame)
-  turn.audio(Buffer.alloc(3200))
-  turn.turnCount=7
-  await event('input_audio_buffer.committed')
-  await event('response.done',{response:{output:[{
-    type:'function_call',name:'desktop_action',call_id:'a',arguments:'{"action":"click","x":90,"y":100}'
-  }]}})
-  assert.equal(turn.phase,'closed')
-  assert.equal(state.actions.length,1)
-  assert.match(state.stopped[0],/语音目标/)
+  assert.equal(sent.filter(e=>e.type==='input_audio_buffer.commit').length,0)
+  turn.finish()
+  await tick()
+  assert.equal(sent.filter(e=>e.type==='input_audio_buffer.commit').length,1)
+  assert.ok(sent.some(e=>e.type==='input_audio_buffer.append'))
+  assert.ok(!sent.some(e=>e.type==='input_image_buffer.append'||e.type==='response.create'))
+  assert.deepEqual(state.actions,[])
 })

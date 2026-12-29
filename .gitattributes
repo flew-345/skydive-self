@@ -1,1 +1,7 @@
 *.exe filter=lfs diff=lfs merge=lfs -text
+
+# Preserve the tested application bytes on checkout, including on Windows.
+# Keep normal text diffs for source files.
+/src/** -text whitespace=cr-at-eol
+/package.json -text
+/assets/icon.ico -text

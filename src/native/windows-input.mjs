@@ -27,7 +27,7 @@ export function mousePacket(flags, delta = 0) {
   return packet
 }
 
-export function createInputDriver(api, targetWindow, toScreenPoint = (point) => point) {
+export function createInputDriver(api, targetWindow, toScreenPoint = (point) => point, info) {
   if (!targetWindow) throw Error('没有可操作的前台窗口')
   const ensureTarget = () => {
     if (BigInt(api.foreground()) !== BigInt(targetWindow)) throw Error('前台窗口已切换，操作已停止')
@@ -35,6 +35,11 @@ export function createInputDriver(api, targetWindow, toScreenPoint = (point) => 
   const send = (packets) => {
     ensureTarget()
     const result = api.send(packets.length, Buffer.concat(packets), INPUT_SIZE)
+    if(info){
+      info.packetsRequested=(info.packetsRequested??0)+packets.length
+      info.packetsSent=(info.packetsSent??0)+result
+      if(result!==packets.length)info.delivery=info.packetsSent?'partial':'not_sent'
+    }
     if (result !== packets.length) throw Error('Windows 未接受输入，动作已取消')
   }
   const move = (point) => {
@@ -70,6 +75,7 @@ export function createInputDriver(api, targetWindow, toScreenPoint = (point) => 
     },
     key(chord) {
       const parts = String(chord).toUpperCase().split('+')
+      if(parts.includes('ESC'))throw Error('Reserved shortcut')
       const codes = parts.map((part) => vk[part] ?? (/^[A-Z0-9]$/.test(part) ? part.charCodeAt(0) : 0))
       if (!codes.length || codes.some((code) => !code)) throw Error('不支持这个按键组合')
       send([...codes.map((code) => keyboardPacket(code)), ...[...codes].reverse().map((code) => keyboardPacket(code, KEY_UP))])
@@ -94,7 +100,15 @@ export function createWindowsInputDriver(screen) {
   if (process.platform !== 'win32') throw Error('Win32 input is available on Windows only')
   const koffi = createRequire(import.meta.url)('koffi')
   const user32 = koffi.load('user32.dll')
+  // Win64 passes the two 32-bit coordinates of POINT in a single register.
+  const atPoint=user32.func('uintptr_t WindowFromPoint(uint64_t)')
+  const ancestor=user32.func('uintptr_t GetAncestor(uintptr_t, uint32_t)')
   const monitorForWindow = user32.func('uintptr_t MonitorFromWindow(uintptr_t, uint32_t)')
+  // Read the previous top-level handle only after feedback shows a switch.
+  // Do not infer termination from focus loss, minimization or hiding.
+  const exists=user32.func('int IsWindow(uintptr_t)')
+  const visible=user32.func('int IsWindowVisible(uintptr_t)')
+  const minimized=user32.func('int IsIconic(uintptr_t)')
   const api = {
     foreground: user32.func('uintptr_t GetForegroundWindow()'),
     move: user32.func('int SetCursorPos(int32_t, int32_t)'),
@@ -102,7 +116,20 @@ export function createWindowsInputDriver(screen) {
   }
   return {
     foreground: api.foreground,
+    windowState(handle){
+      if(!handle)return 'unknown'
+      if(!exists(handle))return 'gone'
+      const status=minimized(handle)?'minimized':visible(handle)?'present':'hidden'
+      return exists(handle)?status:'gone'
+    },
+    cursor:()=>screen.getCursorScreenPoint(),
+    contains(handle,point) {
+      const {x,y}=screen.dipToScreenPoint(point)
+      const packed=(BigInt(y>>>0)<<32n)|BigInt(x>>>0)
+      const hit=atPoint(packed)
+      return !!hit && BigInt(ancestor(hit,2))===BigInt(handle)
+    },
     sameMonitor: (a, b) => monitorForWindow(a, 0) === monitorForWindow(b, 0),
-    forWindow: (handle) => createInputDriver(api, handle, (point) => screen.dipToScreenPoint(point)),
+    forWindow: (handle,info) => createInputDriver(api, handle, (point) => screen.dipToScreenPoint(point),info),
   }
 }

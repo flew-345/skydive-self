@@ -30,7 +30,7 @@ const executable = {
   设置:['systemsettings.exe'], 'WPS Office':['wps.exe','wpscloudsvr.exe'], 照片:['photos.exe']
 }
 const forbidden = /卸载|移除|安装程序|命令提示符|终端|脚本宿主|注册表编辑器|计算机管理|管理员|uninstall|installer|powershell|terminal|cmd\.exe|regedit|command prompt|skydive self/i
-const browsers = /^(?:msedge|chrome|firefox|brave|opera|vivaldi|360se|360chrome|qqbrowser|lenovobrowser|browser)\.exe$/i
+export const browsers = /^(?:msedge|chrome|firefox|brave|opera|vivaldi|360se|360chrome|qqbrowser|lenovobrowser|browser)\.exe$/i
 
 export function lookupApp(query, apps) {
   const norm = clean(query)
@@ -78,11 +78,13 @@ export function createLauncher(app, native = windowsApps(), catalog = startApps)
     }
     return lookupApp(name,await catalog())
   }
-  return async function launch(name, signal, frame) {
+  return async function launch(name, signal, frame, interrupted) {
     signal.throwIfAborted()
     let spec
     try { spec = await resolve(name) } catch { return {ok:false, reason:'暂时无法读取 Windows 应用列表'} }
     signal.throwIfAborted()
+    // Resolution may have awaited the Windows application catalogue.
+    if (interrupted?.()) return {ok:false, interrupted:true}
     if (!spec) return {ok:false, reason:'未找到唯一匹配的应用，请核对名称或使用可见图标'}
     const current = native.current()
     if (frame && (!frame.foreground || current.handle !== frame.foreground || Date.now() - frame.time > 30000)) throw Error('Stale target')

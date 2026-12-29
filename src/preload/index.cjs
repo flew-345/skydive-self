@@ -5,10 +5,16 @@ if (process.argv.includes('--skydive-overlay')) {
 } else {
   contextBridge.exposeInMainWorld('sky', {
     close: () => ipcRenderer.send('close'),
+    closeRegion: box => ipcRenderer.send('close-region',box),
     settings: open => ipcRenderer.send('settings', open),
-    save: key => ipcRenderer.invoke('save', key),
+    save: settings => ipcRenderer.invoke('save', settings),
     start: () => ipcRenderer.invoke('start'),
-    begin: () => ipcRenderer.send('begin'),
+    recordDialogue:value=>ipcRenderer.invoke('dialogue-setting',value),
+    viewDialogue:()=>ipcRenderer.send('dialogue-show'),
+    logs:()=>ipcRenderer.send('logs'),
+    onTask: on('task-state'),
+    control: command=>ipcRenderer.send('task-control',command),
+    begin: at => ipcRenderer.send('begin',at),
     onReady: on('listening'),
     onProcessing: on('processing'),
     pcm: bytes => ipcRenderer.send('pcm', bytes),
